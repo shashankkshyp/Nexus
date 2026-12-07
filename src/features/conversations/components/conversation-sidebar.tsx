@@ -7,7 +7,9 @@ import {
   Conversation,
   ConversationContent,
   ConversationScrollButton,
+  ConversationScrollManager,
 } from "@/components/ai-elements/conversation";
+import { ConversationScrollStore } from "../utils/scroll-position";
 import {
   Message,
   MessageContent,
@@ -79,6 +81,7 @@ export const ConversationSidebar = ({
     return conversations?.[0]?._id ?? null;
   })();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const scrollStoreRef = useRef(new ConversationScrollStore());
 
   useEffect(() => {
     onActiveConversationChange?.(activeConversationId);
@@ -327,6 +330,7 @@ export const ConversationSidebar = ({
         onOpenChange={setPastConversationsOpen}
         onSelect={setSelectedConversationId}
         onDeleted={(deletedId) => {
+          scrollStoreRef.current.delete(deletedId);
           if (selectedConversationId === deletedId) {
             const remaining = conversations?.filter((c) => c._id !== deletedId) ?? [];
             setSelectedConversationId(remaining[0]?._id ?? null);
@@ -360,6 +364,11 @@ export const ConversationSidebar = ({
           </div>
         </div>
         <Conversation className="flex-1">
+          <ConversationScrollManager
+            conversationId={activeConversationId}
+            messageCount={conversationMessages?.length ?? 0}
+            scrollStore={scrollStoreRef.current}
+          />
           <ConversationContent>
             {conversationMessages?.map((message, messageIndex) => {
               const messageEvents = (executionEvents ?? []).filter(
