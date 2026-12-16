@@ -247,12 +247,54 @@ Security is critical to Nexus:
 
 ---
 
-## 🎯 Issue Assignment Policy
+## 🤖 WOCS Contribution Bot
 
-- **One Issue at a Time:** Each contributor can have only **one issue assigned to them at a time**.
-- Contributors must complete their currently assigned issue and get it reviewed or closed before requesting assignment of another issue.
-- This ensures fair distribution of work and gives everyone an opportunity to contribute.
-- Do not work on multiple assigned issues simultaneously without prior approval from a maintainer.
+Nexus uses an automated Winter of Code (WOCS) bot to manage issue claims. Follow these steps before starting and when submitting work.
+
+### Claim an Issue
+
+Before beginning implementation, comment on the issue with:
+
+```text
+/claim
+```
+
+Wait for the bot to confirm that the issue has been assigned to you. Do not start work until the claim is confirmed.
+
+### Release an Issue
+
+If you cannot continue working on an issue, release your claim by commenting:
+
+```text
+/unclaim
+```
+
+Wait for the bot to confirm that the issue has been unassigned.
+
+### Active Claim Limit
+
+- Each contributor may have up to **5 open claimed issues** at a time.
+- If you have reached the limit, complete an issue or use `/unclaim` to release one before claiming another.
+- Claim only issues you intend to work on, and keep your active claims up to date.
+
+### Link Your Pull Request
+
+Every WOCS pull request must link the issue it addresses. Include the GitHub closing keyword and issue number in the PR description:
+
+```text
+Closes #194
+```
+
+Replace `194` with the actual issue number. GitHub automatically closes the linked issue when the pull request is merged into the repository's default branch.
+
+### WOCS Contribution Workflow
+
+1. Find an available issue and read its requirements.
+2. Comment `/claim` and wait for bot confirmation.
+3. Implement the change and run the relevant checks.
+4. Open a pull request against the upstream `main` branch.
+5. Add `Closes #<issue_number>` to the PR description.
+6. Address review feedback and wait for the pull request to be merged.
 
 ## 📜 Code of Conduct
 
