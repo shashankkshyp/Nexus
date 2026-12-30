@@ -1,3 +1,4 @@
+import { paginationOptsValidator } from "convex/server";
 import { mutation, query } from "./_generated/server";
 import { v } from "convex/values";
 import { verifyAuth } from "./auth";
@@ -70,6 +71,32 @@ export const get = query({
       .withIndex("by_owner", (q) => q.eq("ownerId", identity.subject))
       .order("desc")
       .collect();
+  },
+});
+
+export const getPaginated = query({
+  args: {
+    paginationOpts: paginationOptsValidator,
+    search: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const identity = await verifyAuth(ctx);
+    const trimmedSearch = args.search?.trim();
+
+    if (trimmedSearch) {
+      return await ctx.db
+        .query("projects")
+        .withSearchIndex("search_by_name", (q) =>
+          q.search("name", trimmedSearch).eq("ownerId", identity.subject),
+        )
+        .paginate(args.paginationOpts);
+    }
+
+    return await ctx.db
+      .query("projects")
+      .withIndex("by_owner", (q) => q.eq("ownerId", identity.subject))
+      .order("desc")
+      .paginate(args.paginationOpts);
   },
 });
 

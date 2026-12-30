@@ -16,8 +16,16 @@ const mockUpdateProjectSettings = vi.fn();
 let currentProjects: Array<{
   _id: string;
   name: string;
-  importStatus: "completed" | "failed" | "importing" | "pending";
+  importStatus?: "completed" | "failed" | "importing";
 }> = [];
+let currentPaginationStatus:
+  | "LoadingFirstPage"
+  | "CanLoadMore"
+  | "LoadingMore"
+  | "Exhausted" = "Exhausted";
+let projectsQueryError: Error | null = null;
+const mockLoadMore = vi.fn();
+const mockUseProjectsPaginated = vi.fn();
 
 vi.mock("ky", () => ({
   default: { post: (...args: unknown[]) => mockPost(...args) },
@@ -42,9 +50,24 @@ vi.mock("next/font/google", () => ({
 
 let currentProject = { _id: "project_1", name: "Current project", updatedAt: 1 };
 vi.mock("@/features/projects/hooks/use-projects", () => ({
+  PROJECTS_PAGE_SIZE: 20,
   useProject: () => currentProject,
   useRenameProject: () => mockRenameProject,
   useProjects: () => currentProjects,
+  useProjectsPaginated: (opts: unknown) => {
+    mockUseProjectsPaginated(opts);
+    if (projectsQueryError) {
+      throw projectsQueryError;
+    }
+    return {
+      results: currentProjects,
+      status: currentPaginationStatus,
+      loadMore: mockLoadMore,
+      isLoading:
+        currentPaginationStatus === "LoadingFirstPage" ||
+        currentPaginationStatus === "LoadingMore",
+    };
+  },
   useDeleteProject: () => mockDeleteProject,
   useUpdateProjectSettings: () => mockUpdateProjectSettings,
 }));
@@ -366,6 +389,8 @@ describe("project dialog initial focus", () => {
     vi.clearAllMocks();
     currentProject = { _id: "project_1", name: "Current project", updatedAt: 1 };
     currentProjects = [];
+    currentPaginationStatus = "Exhausted";
+    projectsQueryError = null;
   });
 
   it("focuses the project command search input", async () => {
@@ -373,6 +398,54 @@ describe("project dialog initial focus", () => {
     const search = await screen.findByRole("combobox");
     expect(search).toHaveAttribute("placeholder", "Search projects...");
     expect(search).toHaveFocus();
+  });
+
+  it("renders loading, empty, load more, and end-of-list states in ProjectsCommandDialog", async () => {
+    currentPaginationStatus = "LoadingFirstPage";
+    const { rerender } = render(
+      <ProjectsCommandDialog open onOpenChange={vi.fn()} />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("Loading projects...");
+
+    currentPaginationStatus = "Exhausted";
+    currentProjects = [];
+    rerender(<ProjectsCommandDialog open onOpenChange={vi.fn()} />);
+    expect(screen.getByText("No projects found.")).toBeInTheDocument();
+
+    currentProjects = [
+      { _id: "p1", name: "Alpha" },
+      { _id: "p2", name: "Beta", importStatus: "completed" },
+    ];
+    currentPaginationStatus = "CanLoadMore";
+    rerender(<ProjectsCommandDialog open onOpenChange={vi.fn()} />);
+    expect(screen.getByText("Alpha")).toBeInTheDocument();
+    expect(screen.getByText("Beta")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Load more projects" }));
+    expect(mockLoadMore).toHaveBeenCalledWith(20);
+
+    currentPaginationStatus = "Exhausted";
+    rerender(<ProjectsCommandDialog open onOpenChange={vi.fn()} />);
+    expect(screen.getByText("Showing all 2 projects")).toBeInTheDocument();
+  });
+
+  it("handles query errors and retries in ProjectsCommandDialog", async () => {
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    projectsQueryError = new Error("Query failed");
+
+    render(<ProjectsCommandDialog open onOpenChange={vi.fn()} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Unable to load projects.",
+    );
+
+    projectsQueryError = null;
+    currentProjects = [{ _id: "p1", name: "Recovered Project" }];
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Recovered Project")).toBeInTheDocument();
+
+    consoleErrorSpy.mockRestore();
   });
 
   it("focuses the project settings heading", async () => {
