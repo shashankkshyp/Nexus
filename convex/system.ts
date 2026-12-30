@@ -172,16 +172,17 @@ export const getRecentMessages = query({
   handler: async (ctx, args) => {
     validateInternalKey(args.internalKey);
 
+    const limit = Math.max(0, Math.min(100, Math.floor(args.limit ?? 10)));
+    if (limit === 0) return [];
     const messages = await ctx.db
       .query("messages")
       .withIndex("by_conversation", (q) =>
         q.eq("conversationId", args.conversationId),
       )
-      .order("asc")
-      .collect();
+      .order("desc")
+      .take(limit);
 
-    const limit = args.limit ?? 10;
-    return messages.slice(-limit);
+    return messages.reverse();
   },
 });
 

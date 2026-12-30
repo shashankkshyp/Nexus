@@ -35,13 +35,13 @@ import {
   useConversations,
   useCreateConversation,
   useMessages,
-  useExecutionEvents,
 } from "../hooks/use-conversations";
 
 import { Id } from "../../../../convex/_generated/dataModel";
 import { DEFAULT_CONVERSATION_TITLE } from "../constants";
 import { PastConversationsDialog } from "./past-conversations-dialog";
-import { ExecutionActivityTimeline } from "./execution-activity-timeline";
+import { ConversationHistoryLoader } from "./conversation-history-loader";
+import { MessageExecutionActivity } from "./message-execution-activity";
 import {
   appendSelectedCodeToDraft,
   type SelectedCodeContext,
@@ -81,7 +81,7 @@ export const ConversationSidebar = ({
     return conversations?.[0]?._id ?? null;
   })();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const scrollStoreRef = useRef(new ConversationScrollStore());
+  const [scrollStore] = useState(() => new ConversationScrollStore());
 
   useEffect(() => {
     onActiveConversationChange?.(activeConversationId);
@@ -128,8 +128,7 @@ export const ConversationSidebar = ({
   ]);
 
   const activeConversation = useConversation(activeConversationId);
-  const conversationMessages = useMessages(activeConversationId);
-  const executionEvents = useExecutionEvents(activeConversationId);
+  const { messages: conversationMessages, status: messageStatus, loadMore } = useMessages(activeConversationId);
 
   const isProcessing = conversationMessages?.some(
     (msg) => msg.status === "processing",
@@ -330,7 +329,7 @@ export const ConversationSidebar = ({
         onOpenChange={setPastConversationsOpen}
         onSelect={setSelectedConversationId}
         onDeleted={(deletedId) => {
-          scrollStoreRef.current.delete(deletedId);
+          scrollStore.delete(deletedId);
           if (selectedConversationId === deletedId) {
             const remaining = conversations?.filter((c) => c._id !== deletedId) ?? [];
             setSelectedConversationId(remaining[0]?._id ?? null);
@@ -367,21 +366,24 @@ export const ConversationSidebar = ({
           <ConversationScrollManager
             conversationId={activeConversationId}
             messageCount={conversationMessages?.length ?? 0}
-            scrollStore={scrollStoreRef.current}
+            scrollStore={scrollStore}
           />
           <ConversationContent>
+            <ConversationHistoryLoader
+              key={activeConversationId ?? "empty"}
+              status={messageStatus}
+              loadMore={loadMore}
+              firstMessageId={conversationMessages[0]?._id}
+            />
             {conversationMessages?.map((message, messageIndex) => {
-              const messageEvents = (executionEvents ?? []).filter(
-                (evt) => evt.messageId === message._id,
-              );
               const isMsgProcessing = message.status === "processing";
 
               return (
-                <Message key={message._id} from={message.role}>
+                <Message key={message._id} id={`history-message-${message._id}`} from={message.role}>
                   <MessageContent>
-                    {message.role === "assistant" && messageEvents.length > 0 && (
-                      <ExecutionActivityTimeline
-                        events={messageEvents}
+                    {message.role === "assistant" && (
+                      <MessageExecutionActivity
+                        messageId={message._id}
                         isProcessing={isMsgProcessing}
                       />
                     )}
@@ -395,12 +397,12 @@ export const ConversationSidebar = ({
                             <span>Generating response...</span>
                           </div>
                         </div>
-                      ) : messageEvents.length === 0 ? (
+                      ) : (
                         <div className="flex items-center gap-2 text-muted-foreground">
                           <LoaderIcon className="size-4 animate-spin" />
                           <span>Thinking...</span>
                         </div>
-                      ) : null
+                      )
                     ) : message.status === "cancelled" ? (
                       <span className="text-muted-foreground italic">
                         Request cancelled

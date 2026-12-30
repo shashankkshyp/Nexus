@@ -1,4 +1,5 @@
-import { useMutation, useQuery } from "convex/react";
+import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
+import { useMemo } from "react";
 
 import { api } from "../../../../convex/_generated/api";
 import { Id } from "../../../../convex/_generated/dataModel";
@@ -8,10 +9,13 @@ export const useConversation = (id: Id<"conversations"> | null) => {
 };
 
 export const useMessages = (conversationId: Id<"conversations"> | null) => {
-  return useQuery(
+  const { results, status, loadMore } = usePaginatedQuery(
     api.conversations.getMessages,
     conversationId ? { conversationId } : "skip",
+    { initialNumItems: 30 },
   );
+  const messages = useMemo(() => [...results].reverse(), [results]);
+  return { messages, status, loadMore };
 };
 
 export const useConversations = (projectId: Id<"projects">) => {
@@ -30,11 +34,12 @@ export const useDeleteConversation = () => {
   return useMutation(api.conversations.deleteConversation);
 };
 
-export const useExecutionEvents = (
-  conversationId: Id<"conversations"> | null,
-) => {
-  return useQuery(
-    api.conversations.getExecutionEvents,
-    conversationId ? { conversationId } : "skip",
+export const useMessageExecutionEvents = (messageId: Id<"messages">) => {
+  const { results, status, loadMore } = usePaginatedQuery(
+    api.conversations.getMessageExecutionEvents,
+    { messageId },
+    { initialNumItems: 30 },
   );
+  const events = useMemo(() => [...results].reverse(), [results]);
+  return { events, status, loadMore };
 };
