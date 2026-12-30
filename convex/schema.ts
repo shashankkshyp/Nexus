@@ -87,7 +87,12 @@ export default defineSchema({
     projectId: v.id("projects"),
     title: v.string(),
     updatedAt: v.number(),
-  }).index("by_project", ["projectId"]),
+  })
+    .index("by_project", ["projectId"])
+    .searchIndex("search_by_title", {
+      searchField: "title",
+      filterFields: ["projectId"],
+    }),
 
   messages: defineTable({
     conversationId: v.id("conversations"),
