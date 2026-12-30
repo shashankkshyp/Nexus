@@ -74,6 +74,17 @@ vi.mock("@/features/projects/hooks/use-files", () => ({
   useUpdateFile: () => mockUpdateFile,
 }));
 
+vi.mock("@/features/editor/hooks/use-presence", () => ({
+  PRESENCE_HEARTBEAT_MS: 5_000,
+  useProjectPresence: () => ({
+    sessionId: "test-session",
+    projectCollaborators: [],
+    fileCollaborators: [],
+    hasOverlappingEdit: false,
+    isOffline: false,
+  }),
+}));
+
 import { EditorView } from "@/features/editor/components/editor-view";
 import { useEditorStore } from "@/features/editor/store/use-editor-store";
 import { Id } from "@/../convex/_generated/dataModel";

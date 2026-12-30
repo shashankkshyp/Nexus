@@ -139,4 +139,30 @@ export default defineSchema({
     .index("by_conversation", ["conversationId"])
     .index("by_execution", ["executionId"])
     .index("by_tool_execution", ["toolExecutionId"]),
+
+  presence: defineTable({
+    projectId: v.id("projects"),
+    fileId: v.optional(v.id("files")),
+    sessionId: v.string(),
+    userId: v.string(),
+    displayName: v.string(),
+    color: v.string(),
+    cursor: v.optional(
+      v.object({
+        line: v.number(),
+        column: v.number(),
+        selectionFromLine: v.optional(v.number()),
+        selectionFromCol: v.optional(v.number()),
+        selectionToLine: v.optional(v.number()),
+        selectionToCol: v.optional(v.number()),
+      }),
+    ),
+    isEditing: v.optional(v.boolean()),
+    leaseExpiresAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_project", ["projectId"])
+    .index("by_project_file", ["projectId", "fileId"])
+    .index("by_project_session", ["projectId", "sessionId"])
+    .index("by_lease_expires", ["leaseExpiresAt"]),
 });

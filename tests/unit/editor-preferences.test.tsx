@@ -35,6 +35,17 @@ vi.mock("@/features/projects/hooks/use-files", () => ({
   useFilePath: () => "src/FileA.tsx",
 }));
 
+vi.mock("@/features/editor/hooks/use-presence", () => ({
+  PRESENCE_HEARTBEAT_MS: 5_000,
+  useProjectPresence: () => ({
+    sessionId: "test-session",
+    projectCollaborators: [],
+    fileCollaborators: [],
+    hasOverlappingEdit: false,
+    isOffline: false,
+  }),
+}));
+
 // Mock TopNavigation
 vi.mock("@/features/editor/components/top-navigation", () => ({
   TopNavigation: () => <div data-testid="mock-top-navigation">TopNav</div>,

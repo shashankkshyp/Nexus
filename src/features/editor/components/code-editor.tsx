@@ -13,11 +13,20 @@ import { suggestion } from "../extensions/suggestion";
 import { quickEdit } from "../extensions/quick-edit";
 import { selectionTooltip } from "../extensions/selection-tooltip";
 import type { SelectedCodeContext } from "../extensions/selection-tooltip";
+import {
+  remoteCursorsExtension,
+  setRemoteCursorsEffect,
+  type RemoteCursorPresence,
+} from "../extensions/remote-cursors";
 import type { Id } from "../../../../convex/_generated/dataModel";
 
 export interface CursorPosition {
   line: number;
   column: number;
+  selectionFromLine?: number;
+  selectionFromCol?: number;
+  selectionToLine?: number;
+  selectionToCol?: number;
 }
 
 interface Props {
@@ -28,6 +37,7 @@ interface Props {
   initialValue?: string;
   lineWrapping?: boolean;
   minimapEnabled?: boolean;
+  remoteCursors?: RemoteCursorPresence[];
   onChange: (value: string) => void;
   onSave?: () => void;
   conversationId?: Id<"conversations">;
@@ -43,6 +53,7 @@ export const CodeEditor = (props: Props) => {
   const initialValue = props.initialValue ?? "";
   const lineWrapping = props.lineWrapping ?? false;
   const minimapEnabled = props.minimapEnabled ?? true;
+  const remoteCursors = props.remoteCursors;
   const onChange = props.onChange;
   const onSave = props.onSave;
   const conversationId = props.conversationId;
@@ -57,6 +68,11 @@ export const CodeEditor = (props: Props) => {
   const conversationIdRef = useRef(conversationId);
   const onCursorPositionChangeRef = useRef(onCursorPositionChange);
   const lastReportedCursorRef = useRef<CursorPosition | null>(null);
+  const remoteCursorsRef = useRef(remoteCursors);
+
+  useEffect(() => {
+    remoteCursorsRef.current = remoteCursors;
+  }, [remoteCursors]);
 
   useEffect(() => {
     onSaveRef.current = onSave;
@@ -115,6 +131,16 @@ export const CodeEditor = (props: Props) => {
     }
   }, [minimapEnabled]);
 
+  // Update remote cursor decorations without mutating document content
+  useEffect(() => {
+    const view = viewRef.current;
+    if (view) {
+      view.dispatch({
+        effects: setRemoteCursorsEffect.of(remoteCursors ?? []),
+      });
+    }
+  }, [remoteCursors]);
+
   useEffect(() => {
     if (!editorRef.current) return;
 
@@ -163,6 +189,7 @@ export const CodeEditor = (props: Props) => {
         ),
         keymap.of([indentWithTab]),
         indentationMarkers(),
+        remoteCursorsExtension(remoteCursorsRef.current ?? []),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             onChange(update.state.doc.toString());
@@ -171,9 +198,35 @@ export const CodeEditor = (props: Props) => {
             const selection = update.state.selection.main;
             const line = update.state.doc.lineAt(selection.head);
             const column = selection.head - line.from + 1;
-            const newPos = { line: line.number, column };
+            const hasRange = selection.from !== selection.to;
+            const fromLine = hasRange
+              ? update.state.doc.lineAt(selection.from)
+              : null;
+            const toLine = hasRange
+              ? update.state.doc.lineAt(selection.to)
+              : null;
+            const newPos: CursorPosition = {
+              line: line.number,
+              column,
+              ...(fromLine && toLine
+                ? {
+                    selectionFromLine: fromLine.number,
+                    selectionFromCol: selection.from - fromLine.from + 1,
+                    selectionToLine: toLine.number,
+                    selectionToCol: selection.to - toLine.from + 1,
+                  }
+                : {}),
+            };
             const lastPos = lastReportedCursorRef.current;
-            if (!lastPos || lastPos.line !== newPos.line || lastPos.column !== newPos.column) {
+            if (
+              !lastPos ||
+              lastPos.line !== newPos.line ||
+              lastPos.column !== newPos.column ||
+              lastPos.selectionFromLine !== newPos.selectionFromLine ||
+              lastPos.selectionFromCol !== newPos.selectionFromCol ||
+              lastPos.selectionToLine !== newPos.selectionToLine ||
+              lastPos.selectionToCol !== newPos.selectionToCol
+            ) {
               lastReportedCursorRef.current = newPos;
               onCursorPositionChangeRef.current?.(newPos);
             }
