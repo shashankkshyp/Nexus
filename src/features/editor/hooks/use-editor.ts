@@ -89,6 +89,10 @@ export const useEditor = (projectId: Id<"projects">) => {
     [store, projectId]
   );
 
+  const markSavingConflict = useCallback((fileId: Id<"files">, content: string, updatedAt: number) => {
+    store.markSavingConflict(projectId, fileId, content, updatedAt);
+  }, [store, projectId]);
+
   const handleRemoteUpdate = useCallback(
     (fileId: Id<"files">, remoteContent: string, remoteUpdatedAt?: number) => {
       return store.handleRemoteUpdate(projectId, fileId, remoteContent, remoteUpdatedAt);
@@ -131,6 +135,7 @@ export const useEditor = (projectId: Id<"projects">) => {
     markSavingStart,
     markSavingSuccess,
     markSavingError,
+    markSavingConflict,
     handleRemoteUpdate,
     resolveConflictKeepLocal,
     resolveConflictAcceptRemote,

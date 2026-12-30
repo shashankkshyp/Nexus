@@ -76,6 +76,7 @@ interface EditorStore {
     fileId: Id<"files">,
     error: string
   ) => void;
+  markSavingConflict: (projectId: Id<"projects">, fileId: Id<"files">, content: string, updatedAt: number) => void;
   handleRemoteUpdate: (
     projectId: Id<"projects">,
     fileId: Id<"files">,
@@ -344,7 +345,7 @@ export const useEditorStore = create<EditorStore>()((set, get) => ({
 
     const tabData = new Map(state.tabData);
     const current = tabData.get(fileId);
-    if (!current) return null;
+    if (!current || current.hasConflict) return null;
 
     const contentBeingSaved = current.buffer;
     tabData.set(fileId, {
@@ -366,6 +367,14 @@ export const useEditorStore = create<EditorStore>()((set, get) => ({
     const tabData = new Map(state.tabData);
     const current = tabData.get(fileId);
     if (!current) return;
+
+    if (current.hasConflict && current.remoteUpdatedAt !== undefined && updatedAt !== undefined &&
+        current.remoteUpdatedAt > updatedAt) {
+      tabData.set(fileId, { ...current, isSaving: false });
+      tabs.set(projectId, { ...state, tabData });
+      set({ tabs });
+      return;
+    }
 
     // Only clear isDirty if the buffer hasn't changed since saving started
     const stillMatches = current.buffer === savedContent;
@@ -400,6 +409,22 @@ export const useEditorStore = create<EditorStore>()((set, get) => ({
       saveError: error,
     });
 
+    tabs.set(projectId, { ...state, tabData });
+    set({ tabs });
+  },
+
+  markSavingConflict: (projectId, fileId, content, updatedAt) => {
+    const tabs = new Map(get().tabs);
+    const state = tabs.get(projectId);
+    const current = state?.tabData.get(fileId);
+    if (!state || !current) return;
+    const tabData = new Map(state.tabData);
+    tabData.set(fileId, { ...current, isSaving: false, isDirty: current.buffer !== content,
+      hasConflict: current.buffer !== content, remoteContent: content, remoteUpdatedAt: updatedAt, saveError: null });
+    if (current.buffer === content) {
+      tabData.set(fileId, { ...tabData.get(fileId)!, savedContent: content, savedUpdatedAt: updatedAt,
+        hasConflict: false, remoteContent: null, remoteUpdatedAt: undefined });
+    }
     tabs.set(projectId, { ...state, tabData });
     set({ tabs });
   },
@@ -508,6 +533,9 @@ export const useEditorStore = create<EditorStore>()((set, get) => ({
 
     tabData.set(fileId, {
       ...current,
+      savedContent: current.remoteContent ?? current.savedContent,
+      savedUpdatedAt: current.remoteUpdatedAt ?? current.savedUpdatedAt,
+      isDirty: current.buffer !== (current.remoteContent ?? current.savedContent),
       hasConflict: false,
       remoteContent: null,
       remoteUpdatedAt: undefined,

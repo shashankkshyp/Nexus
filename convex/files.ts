@@ -311,6 +311,7 @@ export const updateFile = mutation({
   args: {
     id: v.id("files"),
     content: v.string(),
+    expectedContent: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const identity = await verifyAuth(ctx);
@@ -326,6 +327,10 @@ export const updateFile = mutation({
     if (project.ownerId !== identity.subject)
       throw new Error("Unauthorized to access this project");
 
+    if (args.expectedContent !== undefined && (file.content ?? "") !== args.expectedContent) {
+      return { status: "conflict" as const, content: file.content ?? "", updatedAt: file.updatedAt };
+    }
+
     const now = Date.now();
 
     await ctx.db.patch("files", args.id, {
@@ -336,5 +341,6 @@ export const updateFile = mutation({
     await ctx.db.patch("projects", file.projectId, {
       updatedAt: now,
     });
+    return { status: "saved" as const, updatedAt: now };
   },
 });

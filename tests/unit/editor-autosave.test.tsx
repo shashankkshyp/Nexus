@@ -144,6 +144,7 @@ describe("EditorView - Independent Autosave Timers for Dirty Tabs (Issue #43)", 
     expect(mockUpdateFile).toHaveBeenCalledTimes(1);
     expect(mockUpdateFile).toHaveBeenCalledWith({
       id: fileA,
+      expectedContent: "initial A",
       content: "content A edited",
     });
 
@@ -155,6 +156,7 @@ describe("EditorView - Independent Autosave Timers for Dirty Tabs (Issue #43)", 
     expect(mockUpdateFile).toHaveBeenCalledTimes(2);
     expect(mockUpdateFile).toHaveBeenLastCalledWith({
       id: fileB,
+      expectedContent: "initial B",
       content: "content B edited",
     });
   });
@@ -202,6 +204,7 @@ describe("EditorView - Independent Autosave Timers for Dirty Tabs (Issue #43)", 
     expect(mockUpdateFile).toHaveBeenCalledTimes(1);
     expect(mockUpdateFile).toHaveBeenCalledWith({
       id: fileB,
+      expectedContent: "initial B",
       content: "B draft 1",
     });
 
@@ -213,6 +216,7 @@ describe("EditorView - Independent Autosave Timers for Dirty Tabs (Issue #43)", 
     expect(mockUpdateFile).toHaveBeenCalledTimes(2);
     expect(mockUpdateFile).toHaveBeenLastCalledWith({
       id: fileA,
+      expectedContent: "initial A",
       content: "A draft 2",
     });
   });
@@ -243,6 +247,7 @@ describe("EditorView - Independent Autosave Timers for Dirty Tabs (Issue #43)", 
     expect(mockUpdateFile).toHaveBeenCalledTimes(1);
     expect(mockUpdateFile).toHaveBeenCalledWith({
       id: fileA,
+      expectedContent: "initial A",
       content: "A - specific content",
     });
     expect(useEditorStore.getState().isFileDirty(projectId, fileA)).toBe(false);
@@ -277,6 +282,7 @@ describe("EditorView - Independent Autosave Timers for Dirty Tabs (Issue #43)", 
     expect(mockUpdateFile).toHaveBeenCalledTimes(1);
     expect(mockUpdateFile).toHaveBeenCalledWith({
       id: fileA,
+      expectedContent: "initial A",
       content: "A version 1",
     });
 
@@ -284,6 +290,10 @@ describe("EditorView - Independent Autosave Timers for Dirty Tabs (Issue #43)", 
     act(() => {
       fireEvent.change(screen.getByTestId("editor-input"), { target: { value: "A version 2" } });
     });
+
+    // A second debounce must not start another save before the first finishes.
+    act(() => { vi.advanceTimersByTime(1500); });
+    expect(mockUpdateFile).toHaveBeenCalledTimes(1);
 
     // Now resolve version 1 save
     await act(async () => {
@@ -303,6 +313,7 @@ describe("EditorView - Independent Autosave Timers for Dirty Tabs (Issue #43)", 
     expect(mockUpdateFile).toHaveBeenCalledTimes(2);
     expect(mockUpdateFile).toHaveBeenLastCalledWith({
       id: fileA,
+      expectedContent: "A version 1",
       content: "A version 2",
     });
     expect(useEditorStore.getState().isFileDirty(projectId, fileA)).toBe(false);
@@ -346,6 +357,7 @@ describe("EditorView - Independent Autosave Timers for Dirty Tabs (Issue #43)", 
     expect(mockUpdateFile).toHaveBeenCalledTimes(1);
     expect(mockUpdateFile).toHaveBeenCalledWith({
       id: fileA,
+      expectedContent: "initial A",
       content: "A manual test",
     });
 
@@ -357,6 +369,7 @@ describe("EditorView - Independent Autosave Timers for Dirty Tabs (Issue #43)", 
     expect(mockUpdateFile).toHaveBeenCalledTimes(2);
     expect(mockUpdateFile).toHaveBeenLastCalledWith({
       id: fileB,
+      expectedContent: "initial B",
       content: "B manual test",
     });
   });
@@ -571,6 +584,7 @@ describe("EditorView - Visible Save Control in Status Bar (Issue #77)", () => {
     expect(mockUpdateFile).toHaveBeenCalledTimes(1);
     expect(mockUpdateFile).toHaveBeenCalledWith({
       id: fileA,
+      expectedContent: "initial A",
       content: "manual save A",
     });
   });
@@ -613,6 +627,7 @@ describe("EditorView - Visible Save Control in Status Bar (Issue #77)", () => {
     expect(mockUpdateFile).toHaveBeenCalledTimes(1);
     expect(mockUpdateFile).toHaveBeenCalledWith({
       id: fileA,
+      expectedContent: "initial A",
       content: "shortcut equivalence",
     });
   });
@@ -1426,6 +1441,7 @@ describe("CodeMirror Extensions - Tab AI State Isolation (Issue #66)", () => {
       expect(mockUpdateFile).toHaveBeenCalledTimes(1);
       expect(mockUpdateFile).toHaveBeenCalledWith({
         id: fileA,
+        expectedContent: "initial A",
         content: "edited text",
       });
     });
