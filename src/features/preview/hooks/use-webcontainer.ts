@@ -7,6 +7,13 @@ import {
   computeFileTreeDiff,
   FileTreeSnapshot,
 } from "@/features/preview/utils/file-tree";
+import {
+  computeDependencyFingerprint,
+  getDependencyCacheEntry,
+  hasUsableNodeModules,
+  invalidateDependencyCache,
+  markDependencyCacheValid,
+} from "@/features/preview/utils/dependency-cache";
 import { parseCommand } from "@/features/preview/utils/command-parser";
 import { useFiles } from "@/features/projects/hooks/use-files";
 
@@ -15,13 +22,21 @@ import { Id } from "../../../../convex/_generated/dataModel";
 // Singleton WebContainer instance
 let webcontainerInstance: WebContainer | null = null;
 let bootPromise: Promise<WebContainer> | null = null;
+let activeContainerProjectId: string | null = null;
 
-const getWebContainer = async (): Promise<WebContainer> => {
-  if (webcontainerInstance) return webcontainerInstance;
+const getWebContainer = async (projectId: string): Promise<WebContainer> => {
+  if (webcontainerInstance && activeContainerProjectId === projectId) {
+    return webcontainerInstance;
+  }
+
+  if (webcontainerInstance && activeContainerProjectId !== projectId) {
+    teardownWebContainer();
+  }
 
   if (!bootPromise) bootPromise = WebContainer.boot({ coep: "credentialless" });
 
   webcontainerInstance = await bootPromise;
+  activeContainerProjectId = projectId;
   return webcontainerInstance;
 };
 
@@ -35,6 +50,7 @@ const teardownWebContainer = () => {
     webcontainerInstance = null;
   }
   bootPromise = null;
+  activeContainerProjectId = null;
 };
 
 interface UseWebContainerProps {
@@ -197,7 +213,11 @@ export const useWebContainer = ({
         setError(null);
         setTerminalOutput("");
 
-        const container = await getWebContainer();
+        const isReusingProjectContainer =
+          webcontainerInstance !== null &&
+          activeContainerProjectId === projectId;
+
+        const container = await getWebContainer(projectId);
         if (!isMounted) return;
         containerRef.current = container;
 
@@ -214,9 +234,7 @@ export const useWebContainer = ({
           setStatus("running");
         });
 
-        // 1. Run installation process
-        setStatus("installing");
-
+        // 1. Run installation process unless valid cached dependencies exist
         const installCmd = settings?.installCommand?.trim() || "npm install";
         let installParsed;
         try {
@@ -227,37 +245,69 @@ export const useWebContainer = ({
           );
         }
 
-        const { executable: installBin, args: installArgs } = installParsed;
-        appendOutput(`$ ${installCmd}\n`);
-
-        const installProcess = await container.spawn(installBin, installArgs, {
-          env: settings?.envVariables,
-          terminal: terminalDimensionsRef.current,
+        const dependencyFingerprint = computeDependencyFingerprint({
+          projectId,
+          files,
+          installCommand: installCmd,
+          envVariables: settings?.envVariables,
         });
-        if (!isMounted) {
-          installProcess.kill();
-          unsubscribeServerReady();
-          return;
-        }
-        installProcessRef.current = installProcess;
+        const cachedEntry = getDependencyCacheEntry(projectId);
+        const canReuseCache =
+          isReusingProjectContainer &&
+          cachedEntry?.fingerprint === dependencyFingerprint &&
+          (await hasUsableNodeModules(container));
 
-        installProcess.output.pipeTo(
-          new WritableStream({
-            write(data) {
-              if (isMounted) appendOutput(data);
-            },
-          }),
-        ).catch(() => {});
-
-        const installExitCode = await installProcess.exit;
-        installProcessRef.current = null;
         if (!isMounted) {
           unsubscribeServerReady();
           return;
         }
 
-        if (installExitCode !== 0) {
-          throw new Error(`${installCmd} failed with code ${installExitCode}`);
+        if (canReuseCache) {
+          appendOutput(
+            `Using cached dependencies for ${installCmd} (unchanged manifest/lockfile)\n`,
+          );
+        } else {
+          invalidateDependencyCache(projectId);
+          setStatus("installing");
+
+          const { executable: installBin, args: installArgs } = installParsed;
+          appendOutput(`$ ${installCmd}\n`);
+
+          const installProcess = await container.spawn(installBin, installArgs, {
+            env: settings?.envVariables,
+            terminal: terminalDimensionsRef.current,
+          });
+          if (!isMounted) {
+            installProcess.kill();
+            unsubscribeServerReady();
+            return;
+          }
+          installProcessRef.current = installProcess;
+
+          installProcess.output.pipeTo(
+            new WritableStream({
+              write(data) {
+                if (isMounted) appendOutput(data);
+              },
+            }),
+          ).catch(() => {});
+
+          const installExitCode = await installProcess.exit;
+          installProcessRef.current = null;
+          if (!isMounted) {
+            unsubscribeServerReady();
+            return;
+          }
+
+          if (installExitCode !== 0) {
+            invalidateDependencyCache(projectId);
+            throw new Error(`${installCmd} failed with code ${installExitCode}`);
+          }
+
+          markDependencyCacheValid({
+            projectId,
+            fingerprint: dependencyFingerprint,
+          });
         }
 
         // 2. Start development server process
@@ -528,7 +578,8 @@ export const useWebContainer = ({
     }
   }, [enabled]);
 
-  // Restart the entire WebContainer process
+  // Restart the WebContainer processes, preserving the container for dependency reuse
+  // unless recovering from an error state.
   const restart = useCallback(() => {
     if (shellInputWriterRef.current) {
       shellInputWriterRef.current.releaseLock();
@@ -547,8 +598,12 @@ export const useWebContainer = ({
       installProcessRef.current = null;
     }
 
-    teardownWebContainer();
-    containerRef.current = null;
+    if (status === "error") {
+      invalidateDependencyCache(projectId);
+      teardownWebContainer();
+      containerRef.current = null;
+    }
+
     hasStartedRef.current = false;
     previousSnapshotRef.current = { files: new Map(), directories: new Set() };
     syncQueueRef.current = Promise.resolve();
@@ -560,7 +615,7 @@ export const useWebContainer = ({
     setIsSyncing(false);
     setSyncError(null);
     setRestartKey((k) => k + 1);
-  }, []);
+  }, [projectId, status]);
 
   const resync = useCallback(() => {
     setResyncTrigger((prev) => prev + 1);
