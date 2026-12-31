@@ -137,6 +137,7 @@ export default defineSchema({
   })
     .index("by_message", ["messageId"])
     .index("by_conversation", ["conversationId"])
+    .index("by_project", ["projectId"])
     .index("by_execution", ["executionId"])
     .index("by_tool_execution", ["toolExecutionId"]),
 });
