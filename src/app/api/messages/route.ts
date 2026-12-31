@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 
 import { inngest } from "@/inngest/client";
+import { enforceAiRateLimit } from "@/lib/ai-rate-limit";
 import { convex } from "@/lib/convex-client";
 
 import { api } from "../../../../convex/_generated/api";
@@ -73,6 +74,9 @@ export async function POST(request: Request) {
       { status: 403 },
     );
   }
+
+  const limited = await enforceAiRateLimit(userId, "chat");
+  if (limited) return limited;
 
   const processingMessages = await convex.query(
     api.system.getProcessingMessages,

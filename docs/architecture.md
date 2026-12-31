@@ -216,6 +216,10 @@ sequenceDiagram
 - For practical details on runtime command parsing, environment variable injection, settings persistence, and preview URL detection, see the [WebContainer Preview Settings & Semantics Guide](webcontainer-preview-settings.md).
 - For complete browser support matrices, reverse-proxy header preservation guidelines, verification checks, and debugging procedures, see [Section 9: WebContainer Browser Compatibility and Deployment Guide](#9-webcontainer-browser-compatibility-and-deployment-guide).
 
+### AI usage limits
+
+`/api/messages`, `/api/projects/create-with-prompt`, `/api/quick-edit` and `/api/suggestion` call `enforceAiRateLimit` after authentication and validation, before any provider call or write. All four spend one per-user budget stored in the `aiUsage` table (suggestion = 1 unit, quick edit = 3, chat = 10). The defaults are 90 units per minute and 3000 per UTC day, set with `AI_RATE_LIMIT_PER_MINUTE` and `AI_DAILY_BUDGET` on the Convex deployment. Over the limit the route returns 429 with `Retry-After`; if the check itself fails it returns 503.
+
 ---
 
 ## 6. Development vs. Production Deployment Architecture

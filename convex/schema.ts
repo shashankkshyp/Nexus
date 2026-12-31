@@ -105,6 +105,15 @@ export default defineSchema({
     .index("by_conversation", ["conversationId"])
     .index("by_project_status", ["projectId", "status"]),
 
+  // One row per user: AI units spent in the current minute and day (UTC).
+  aiUsage: defineTable({
+    userId: v.string(),
+    windowStart: v.number(),
+    windowUnits: v.number(),
+    dayStart: v.number(),
+    dayUnits: v.number(),
+  }).index("by_user", ["userId"]),
+
   executionEvents: defineTable({
     conversationId: v.id("conversations"),
     projectId: v.id("projects"),
