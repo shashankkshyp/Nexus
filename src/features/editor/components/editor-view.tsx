@@ -16,6 +16,7 @@ import { FileBreadcrumbs } from "./file-breadcrumbs";
 import { Id } from "../../../../convex/_generated/dataModel";
 import { Button } from "@/components/ui/button";
 import type { SelectedCodeContext } from "../extensions/selection-tooltip";
+import { hasConflictMarkers } from "../utils/three-way-merge";
 
 const DEBOUNCE_MS = 1500;
 
@@ -38,6 +39,7 @@ export const EditorView = ({
     handleRemoteUpdate,
     resolveConflictKeepLocal,
     resolveConflictAcceptRemote,
+    resolveConflictMerge,
     hasDirtyTabs,
   } = useEditor(projectId);
 
@@ -99,6 +101,7 @@ export const EditorView = ({
   const isSaving = activeTabData?.isSaving ?? false;
   const saveError = activeTabData?.saveError ?? null;
   const hasConflict = activeTabData?.hasConflict ?? false;
+  const mergeConflictCount = activeTabData?.mergeConflictCount ?? 0;
 
   const languageName =
     activeFile && !activeFile.storageId
@@ -159,6 +162,16 @@ export const EditorView = ({
     }
   }, [activeTabId, performSave]);
 
+  const handleMergeAndSave = useCallback(() => {
+    if (!activeTabId) return;
+    // Apply the three-way merge, then persist it through the normal save path.
+    // Overlapping edits keep their conflict markers and are not auto-saved here.
+    resolveConflictMerge(activeTabId);
+    if (mergeConflictCount === 0) {
+      performSave(activeTabId);
+    }
+  }, [activeTabId, mergeConflictCount, resolveConflictMerge, performSave]);
+
   const handleBufferChange = useCallback(
     (newContent: string) => {
       if (!activeTabId) return;
@@ -169,6 +182,13 @@ export const EditorView = ({
       const existingTimer = autosaveTimersRef.current.get(fileId);
       if (existingTimer) {
         clearTimeout(existingTimer);
+        autosaveTimersRef.current.delete(fileId);
+      }
+
+      // Never autosave unresolved conflict markers onto the remote version;
+      // the user must edit the markers out and save explicitly.
+      if (hasConflictMarkers(newContent)) {
+        return;
       }
 
       const timer = setTimeout(() => {
@@ -304,10 +324,19 @@ export const EditorView = ({
           <div className="flex items-center gap-2">
             <AlertTriangleIcon className="size-4 text-amber-500 shrink-0" />
             <p className="text-xs text-amber-200">
-              <strong className="font-semibold">Conflict Detected:</strong> This file was modified externally (e.g., by the background AI agent). Your local changes have been preserved.
+              <strong className="font-semibold">Conflict Detected:</strong> This file was modified externally (e.g., by the background AI agent). Your local changes have been preserved.{" "}
+              {mergeConflictCount === 0
+                ? "Non-overlapping changes can be merged automatically."
+                : `${mergeConflictCount} overlapping change(s) need manual resolution.`}
             </p>
           </div>
           <div className="flex items-center gap-2">
+            <button
+              onClick={handleMergeAndSave}
+              className="px-2.5 py-1 text-xs font-medium rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 transition-colors"
+            >
+              {mergeConflictCount === 0 ? "Merge changes" : "Resolve overlapping changes"}
+            </button>
             <button
               onClick={() => resolveConflictAcceptRemote(activeTabId)}
               className="px-2.5 py-1 text-xs font-medium rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 transition-colors"

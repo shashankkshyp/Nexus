@@ -110,6 +110,13 @@ export const useEditor = (projectId: Id<"projects">) => {
     [store, projectId]
   );
 
+  const resolveConflictMerge = useCallback(
+    (fileId: Id<"files">) => {
+      store.resolveConflictMerge(projectId, fileId);
+    },
+    [store, projectId]
+  );
+
   const hasDirtyTabs = useCallback(() => {
     return store.hasDirtyTabs(projectId);
   }, [store, projectId]);
@@ -134,6 +141,7 @@ export const useEditor = (projectId: Id<"projects">) => {
     handleRemoteUpdate,
     resolveConflictKeepLocal,
     resolveConflictAcceptRemote,
+    resolveConflictMerge,
     hasDirtyTabs,
   };
 };
