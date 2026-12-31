@@ -13,6 +13,7 @@ export default defineSchema({
         v.literal("failed"),
       ),
     ),
+    exportRunId: v.optional(v.string()),
     exportStatus: v.optional(
       v.union(
         v.literal("exporting"),
@@ -43,6 +44,7 @@ export default defineSchema({
     ),
     exportProgress: v.optional(
       v.object({
+        exportRunId: v.optional(v.string()),
         status: v.union(
           v.literal("pending"),
           v.literal("running"),
@@ -50,6 +52,21 @@ export default defineSchema({
           v.literal("failed"),
           v.literal("cancelled"),
         ),
+        phase: v.optional(
+          v.union(
+            v.literal("initializing"),
+            v.literal("creating_blobs"),
+            v.literal("creating_tree"),
+            v.literal("creating_commit"),
+            v.literal("updating_ref"),
+            v.literal("completed"),
+            v.literal("failed"),
+            v.literal("cancelled"),
+          ),
+        ),
+        treeSha: v.optional(v.string()),
+        commitSha: v.optional(v.string()),
+        retryable: v.optional(v.boolean()),
         totalFiles: v.number(),
         processedFiles: v.number(),
         successfulFiles: v.number(),

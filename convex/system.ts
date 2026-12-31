@@ -615,10 +615,213 @@ export const updateImportProgress = mutation({
   },
 });
 
+const exportPhaseValidator = v.union(
+  v.literal("initializing"),
+  v.literal("creating_blobs"),
+  v.literal("creating_tree"),
+  v.literal("creating_commit"),
+  v.literal("updating_ref"),
+  v.literal("completed"),
+  v.literal("failed"),
+  v.literal("cancelled"),
+);
+
+export type ExportStatus = "exporting" | "completed" | "failed" | "cancelled";
+export type ExportProgressStatus =
+  | "pending"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export type ExportMutationSkipReason =
+  | "project_not_found"
+  | "stale_run"
+  | "missing_run_id"
+  | "duplicate_run"
+  | "cancelled"
+  | "already_completed"
+  | "already_failed"
+  | "stale_progress";
+
+export interface ExportGuardResult {
+  allowed: boolean;
+  reason?: ExportMutationSkipReason;
+}
+
+export const evaluateExportStatusTransition = (
+  current: {
+    exportRunId?: string;
+    exportStatus?: ExportStatus;
+  },
+  next: {
+    exportRunId?: string;
+    status?: ExportStatus;
+  },
+): ExportGuardResult => {
+  // Explicit reset clears export state unconditionally.
+  if (next.status === undefined) {
+    return { allowed: true };
+  }
+
+  // Enforce run ID matching whenever a run ID is supplied or already tracked.
+  if (next.exportRunId !== undefined) {
+    if (!current.exportRunId || current.exportRunId !== next.exportRunId) {
+      return { allowed: false, reason: "stale_run" };
+    }
+  } else if (current.exportRunId !== undefined && next.status !== "cancelled") {
+    return { allowed: false, reason: "missing_run_id" };
+  }
+
+  // Terminal state protection: never let stale or duplicate events clobber terminal states.
+  if (current.exportStatus === "completed") {
+    return { allowed: false, reason: "already_completed" };
+  }
+
+  if (current.exportStatus === "cancelled" && next.status !== "cancelled") {
+    return { allowed: false, reason: "cancelled" };
+  }
+
+  if (current.exportStatus === "failed" && next.status === "exporting") {
+    return { allowed: false, reason: "already_failed" };
+  }
+
+  return { allowed: true };
+};
+
+export const evaluateExportProgressUpdate = (
+  current: {
+    exportRunId?: string;
+    exportStatus?: ExportStatus;
+    exportProgress?: {
+      exportRunId?: string;
+      processedFiles: number;
+    };
+  },
+  next: {
+    exportRunId?: string;
+    progress: {
+      status: ExportProgressStatus;
+      processedFiles: number;
+    };
+  },
+): ExportGuardResult => {
+  if (next.exportRunId !== undefined) {
+    if (!current.exportRunId || current.exportRunId !== next.exportRunId) {
+      return { allowed: false, reason: "stale_run" };
+    }
+  } else if (current.exportRunId !== undefined) {
+    return { allowed: false, reason: "missing_run_id" };
+  }
+
+  if (
+    current.exportStatus === "completed" &&
+    next.progress.status !== "completed"
+  ) {
+    return { allowed: false, reason: "already_completed" };
+  }
+
+  if (
+    current.exportStatus === "cancelled" &&
+    next.progress.status !== "cancelled"
+  ) {
+    return { allowed: false, reason: "cancelled" };
+  }
+
+  if (
+    current.exportStatus === "failed" &&
+    next.progress.status === "running"
+  ) {
+    return { allowed: false, reason: "already_failed" };
+  }
+
+  // Prevent backwards progression within the same run.
+  if (
+    current.exportProgress &&
+    current.exportProgress.exportRunId === next.exportRunId &&
+    current.exportProgress.processedFiles > next.progress.processedFiles &&
+    next.progress.status === "running"
+  ) {
+    return { allowed: false, reason: "stale_progress" };
+  }
+
+  return { allowed: true };
+};
+
+export const startExportRun = mutation({
+  args: {
+    internalKey: v.string(),
+    projectId: v.id("projects"),
+    exportRunId: v.string(),
+  },
+  handler: async (ctx, args) => {
+    validateInternalKey(args.internalKey);
+
+    const project = await ctx.db.get("projects", args.projectId);
+    if (!project) {
+      return {
+        started: false,
+        reason: "project_not_found" as ExportMutationSkipReason,
+      };
+    }
+
+    // Reject duplicate delivery of the same run ID once it has already been recorded.
+    if (project.exportRunId === args.exportRunId) {
+      if (project.exportStatus === "completed") {
+        return {
+          started: false,
+          reason: "already_completed" as ExportMutationSkipReason,
+        };
+      }
+      if (project.exportStatus === "cancelled") {
+        return {
+          started: false,
+          reason: "cancelled" as ExportMutationSkipReason,
+        };
+      }
+      if (project.exportStatus === "failed") {
+        return {
+          started: false,
+          reason: "already_failed" as ExportMutationSkipReason,
+        };
+      }
+      return {
+        started: false,
+        reason: "duplicate_run" as ExportMutationSkipReason,
+        exportRunId: args.exportRunId,
+      };
+    }
+
+    const now = Date.now();
+    await ctx.db.patch("projects", args.projectId, {
+      exportRunId: args.exportRunId,
+      exportStatus: "exporting",
+      exportRepoUrl: undefined,
+      exportProgress: {
+        exportRunId: args.exportRunId,
+        status: "pending",
+        phase: "initializing",
+        totalFiles: 0,
+        processedFiles: 0,
+        successfulFiles: 0,
+        failedFiles: 0,
+        skippedFiles: 0,
+        currentBatch: 0,
+        totalBatches: 0,
+        updatedAt: now,
+      },
+      updatedAt: now,
+    });
+
+    return { started: true, exportRunId: args.exportRunId };
+  },
+});
+
 export const updateExportStatus = mutation({
   args: {
     internalKey: v.string(),
     projectId: v.id("projects"),
+    exportRunId: v.optional(v.string()),
     status: v.optional(
       v.union(
         v.literal("exporting"),
@@ -632,11 +835,65 @@ export const updateExportStatus = mutation({
   handler: async (ctx, args) => {
     validateInternalKey(args.internalKey);
 
+    const project = await ctx.db.get("projects", args.projectId);
+    if (!project) {
+      return {
+        updated: false,
+        reason: "project_not_found" as ExportMutationSkipReason,
+      };
+    }
+
+    const guard = evaluateExportStatusTransition(
+      {
+        exportRunId: project.exportRunId,
+        exportStatus: project.exportStatus,
+      },
+      {
+        exportRunId: args.exportRunId,
+        status: args.status,
+      },
+    );
+
+    if (!guard.allowed) {
+      return { updated: false, reason: guard.reason };
+    }
+
+    const now = Date.now();
+
+    // Reset clears all run/progress metadata so prior in-flight runs are invalidated.
+    if (args.status === undefined) {
+      await ctx.db.patch("projects", args.projectId, {
+        exportRunId: undefined,
+        exportStatus: undefined,
+        exportRepoUrl: undefined,
+        exportProgress: undefined,
+        updatedAt: now,
+      });
+      return { updated: true };
+    }
+
+    // Keep exportProgress synchronized when cancelling an active run.
+    const nextProgress =
+      args.status === "cancelled" && project.exportProgress
+        ? {
+            ...project.exportProgress,
+            status: "cancelled" as const,
+            phase: "cancelled" as const,
+            retryable: true,
+            updatedAt: now,
+          }
+        : project.exportProgress;
+
     await ctx.db.patch("projects", args.projectId, {
       exportStatus: args.status,
       exportRepoUrl: args.repoUrl,
-      updatedAt: Date.now(),
+      ...(args.status === "cancelled" && nextProgress
+        ? { exportProgress: nextProgress }
+        : {}),
+      updatedAt: now,
     });
+
+    return { updated: true };
   },
 });
 
@@ -644,7 +901,9 @@ export const updateExportProgress = mutation({
   args: {
     internalKey: v.string(),
     projectId: v.id("projects"),
+    exportRunId: v.optional(v.string()),
     progress: v.object({
+      exportRunId: v.optional(v.string()),
       status: v.union(
         v.literal("pending"),
         v.literal("running"),
@@ -652,6 +911,10 @@ export const updateExportProgress = mutation({
         v.literal("failed"),
         v.literal("cancelled"),
       ),
+      phase: v.optional(exportPhaseValidator),
+      treeSha: v.optional(v.string()),
+      commitSha: v.optional(v.string()),
+      retryable: v.optional(v.boolean()),
       totalFiles: v.number(),
       processedFiles: v.number(),
       successfulFiles: v.number(),
@@ -666,25 +929,45 @@ export const updateExportProgress = mutation({
     validateInternalKey(args.internalKey);
 
     const project = await ctx.db.get("projects", args.projectId);
-    if (!project) return;
+    if (!project) {
+      return {
+        updated: false,
+        reason: "project_not_found" as ExportMutationSkipReason,
+      };
+    }
 
-    // Prevent backwards progression if an older retry attempts to overwrite forward progress
-    if (
-      project.exportProgress &&
-      project.exportProgress.processedFiles > args.progress.processedFiles &&
-      args.progress.status === "running"
-    ) {
-      return;
+    const effectiveRunId = args.exportRunId ?? args.progress.exportRunId;
+
+    const guard = evaluateExportProgressUpdate(
+      {
+        exportRunId: project.exportRunId,
+        exportStatus: project.exportStatus,
+        exportProgress: project.exportProgress,
+      },
+      {
+        exportRunId: effectiveRunId,
+        progress: {
+          status: args.progress.status,
+          processedFiles: args.progress.processedFiles,
+        },
+      },
+    );
+
+    if (!guard.allowed) {
+      return { updated: false, reason: guard.reason };
     }
 
     const now = Date.now();
     await ctx.db.patch("projects", args.projectId, {
       exportProgress: {
         ...args.progress,
+        exportRunId: effectiveRunId,
         updatedAt: now,
       },
       updatedAt: now,
     });
+
+    return { updated: true };
   },
 });
 
