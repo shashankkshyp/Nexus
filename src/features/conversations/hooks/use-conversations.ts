@@ -34,10 +34,12 @@ export const useDeleteConversation = () => {
   return useMutation(api.conversations.deleteConversation);
 };
 
-export const useMessageExecutionEvents = (messageId: Id<"messages">) => {
+export const useExecutionEvents = (
+  conversationId: Id<"conversations"> | null,
+) => {
   const { results, status, loadMore } = usePaginatedQuery(
-    api.conversations.getMessageExecutionEvents,
-    { messageId },
+    api.conversations.getExecutionEvents,
+    conversationId ? { conversationId } : "skip",
     { initialNumItems: 30 },
   );
   const events = useMemo(() => [...results].reverse(), [results]);

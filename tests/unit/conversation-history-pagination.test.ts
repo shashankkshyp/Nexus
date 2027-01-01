@@ -8,7 +8,7 @@ vi.mock("../../convex/auth", () => ({
   verifyAuth: async () => ({ subject: "owner" }),
 }));
 
-import { getMessages, getMessageExecutionEvents } from "../../convex/conversations";
+import { getMessages, getExecutionEvents } from "../../convex/conversations";
 import { getRecentMessages } from "../../convex/system";
 
 type Row = { _id: string; conversationId?: string; messageId?: string; projectId?: string };
@@ -19,7 +19,7 @@ function makeContext() {
     conversations: [{ _id: "c", projectId: "p" }],
     projects: [{ _id: "p", ownerId: "owner" } as Row],
     messages: [1, 2, 3, 4, 5].map((n) => ({ _id: `m${n}`, conversationId: "c", projectId: "p" })),
-    executionEvents: [1, 2, 3].map((n) => ({ _id: `e${n}`, messageId: "m5" })),
+    executionEvents: [1, 2, 3].map((n) => ({ _id: `e${n}`, conversationId: "c", messageId: "m5" })),
   };
   const calls: string[] = [];
   const db = {
@@ -63,12 +63,16 @@ describe("conversation history pagination", () => {
     expect(calls).toEqual(["by_conversation", "by_conversation"]);
   });
 
-  it("pages activity for the requested message", async () => {
+  it("pages activity for the conversation with the conversation index", async () => {
     const { ctx, calls } = makeContext();
-    const result = await handler(getMessageExecutionEvents)(ctx, { messageId: "m5", paginationOpts: { numItems: 2, cursor: null } }) as { page: Row[]; isDone: boolean };
-    expect(result.page.map((row) => row._id)).toEqual(["e3", "e2"]);
-    expect(result.isDone).toBe(false);
-    expect(calls).toEqual(["by_message"]);
+    const query = handler(getExecutionEvents);
+    const first = await query(ctx, { conversationId: "c", paginationOpts: { numItems: 2, cursor: null } }) as { page: Row[]; continueCursor: string; isDone: boolean };
+    const second = await query(ctx, { conversationId: "c", paginationOpts: { numItems: 2, cursor: first.continueCursor } }) as typeof first;
+    expect(first.page.map((row) => row._id)).toEqual(["e3", "e2"]);
+    expect(second.page.map((row) => row._id)).toEqual(["e1"]);
+    expect(first.isDone).toBe(false);
+    expect(second.isDone).toBe(true);
+    expect(calls).toEqual(["by_conversation", "by_conversation"]);
   });
 
   it("reads only the requested recent context and returns chronological order", async () => {

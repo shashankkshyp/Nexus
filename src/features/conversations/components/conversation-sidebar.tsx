@@ -1,6 +1,6 @@
 import ky from "ky";
 import { toast } from "sonner";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CopyIcon, HistoryIcon, LoaderIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
 
 import {
@@ -34,6 +34,7 @@ import {
   useConversation,
   useConversations,
   useCreateConversation,
+  useExecutionEvents,
   useMessages,
 } from "../hooks/use-conversations";
 
@@ -129,6 +130,21 @@ export const ConversationSidebar = ({
 
   const activeConversation = useConversation(activeConversationId);
   const { messages: conversationMessages, status: messageStatus, loadMore } = useMessages(activeConversationId);
+  const {
+    events: executionEvents,
+    status: activityStatus,
+    loadMore: loadMoreActivity,
+  } = useExecutionEvents(activeConversationId);
+
+  const eventsByMessageId = useMemo(() => {
+    const grouped = new Map<Id<"messages">, typeof executionEvents>();
+    for (const event of executionEvents) {
+      const existing = grouped.get(event.messageId);
+      if (existing) existing.push(event);
+      else grouped.set(event.messageId, [event]);
+    }
+    return grouped;
+  }, [executionEvents]);
 
   const isProcessing = conversationMessages?.some(
     (msg) => msg.status === "processing",
@@ -375,6 +391,18 @@ export const ConversationSidebar = ({
               loadMore={loadMore}
               firstMessageId={conversationMessages[0]?._id}
             />
+            {(activityStatus === "CanLoadMore" || activityStatus === "LoadingMore") && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="self-center"
+                disabled={activityStatus === "LoadingMore"}
+                onClick={() => loadMoreActivity(30)}
+              >
+                {activityStatus === "LoadingMore" ? "Loading older activity..." : "Load older activity"}
+              </Button>
+            )}
             {conversationMessages?.map((message, messageIndex) => {
               const isMsgProcessing = message.status === "processing";
 
@@ -383,7 +411,7 @@ export const ConversationSidebar = ({
                   <MessageContent>
                     {message.role === "assistant" && (
                       <MessageExecutionActivity
-                        messageId={message._id}
+                        events={eventsByMessageId.get(message._id) ?? []}
                         isProcessing={isMsgProcessing}
                       />
                     )}
