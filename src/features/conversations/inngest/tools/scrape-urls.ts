@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { createTool } from "@inngest/agent-kit";
 import { getFirecrawl } from "@/lib/firecrawl";
+import { assertSafePublicUrl } from "@/lib/url-safety";
 
 const paramsSchema = z.object({
   urls: z

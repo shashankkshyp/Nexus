@@ -88,6 +88,25 @@ describe("POST /api/quick-edit", () => {
     expect(data).toEqual({ error: "Instruction is required" });
   });
 
+  it.each([
+    [{ selectedCode: 5, instruction: "make it 2" }, "Selected code must be a string"],
+    [{ selectedCode: "const x = 1;", instruction: [] }, "Instruction must be a string"],
+    [
+      { selectedCode: "const x = 1;", instruction: "make it 2", fullCode: 5 },
+      "Full code must be a string",
+    ],
+  ])("should return 400 for a field of the wrong type %j", async (body, error) => {
+    const response = await POST(
+      new Request("http://localhost:3000/api/quick-edit", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error });
+  });
+
   it("should return 400 for malformed JSON body", async () => {
     mockUserId = "user_test_123";
 

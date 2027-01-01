@@ -9,7 +9,7 @@ const { mockLookup, mockScrape, mockGenerateText } = vi.hoisted(() => ({
 vi.mock("node:dns/promises", () => ({ lookup: mockLookup }));
 
 vi.mock("@/lib/firecrawl", () => ({
-  firecrawl: { scrape: mockScrape },
+  getFirecrawl: () => ({ scrape: mockScrape }),
 }));
 
 vi.mock("@clerk/nextjs/server", () => ({
@@ -91,9 +91,10 @@ describe("POST /api/quick-edit SSRF guard", () => {
     const response = await postQuickEdit("see https://93.184.216.34/docs");
 
     expect(response.status).toBe(200);
-    expect(mockScrape).toHaveBeenCalledWith("https://93.184.216.34/docs", {
-      formats: ["markdown"],
-    });
+    expect(mockScrape).toHaveBeenCalledWith(
+      "https://93.184.216.34/docs",
+      expect.objectContaining({ formats: ["markdown"] }),
+    );
   });
 });
 

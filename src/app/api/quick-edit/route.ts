@@ -6,6 +6,32 @@ import { openai } from "@ai-sdk/openai";
 
 import { enforceAiRateLimit } from "@/lib/ai-rate-limit";
 import { getFirecrawl } from "@/lib/firecrawl";
+import { assertSafePublicUrl } from "@/lib/url-safety";
+
+export const quickEditRequestSchema = z.object({
+  selectedCode: z
+    .string({
+      error: (issue) =>
+        issue.input === undefined
+          ? "Selected code is required"
+          : "Selected code must be a string",
+    })
+    .max(50_000, "Selected code exceeds maximum size limit")
+    .refine((val) => val.trim().length > 0, "Selected code is required"),
+  fullCode: z
+    .string({ error: "Full code must be a string" })
+    .max(200_000, "Full code exceeds maximum size limit")
+    .optional(),
+  instruction: z
+    .string({
+      error: (issue) =>
+        issue.input === undefined
+          ? "Instruction is required"
+          : "Instruction must be a string",
+    })
+    .max(10_000, "Instruction exceeds maximum size limit")
+    .refine((val) => val.trim().length > 0, "Instruction is required"),
+});
 
 // The editor gives up on a quick edit after 30 seconds. For a page that never
 // answers, the SDK waits this long plus 5 seconds, so 10 seconds are left for

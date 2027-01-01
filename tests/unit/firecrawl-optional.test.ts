@@ -24,6 +24,11 @@ vi.mock("@mendable/firecrawl-js", async (importOriginal) => {
   };
 });
 
+// The URL guard resolves host names, and the tests must not depend on real DNS.
+vi.mock("node:dns/promises", () => ({
+  lookup: vi.fn(async () => [{ address: "93.184.216.34", family: 4 }]),
+}));
+
 vi.mock("@clerk/nextjs/server", () => ({
   auth: vi.fn(async () => ({ userId: "user_test_123" })),
 }));
