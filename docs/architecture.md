@@ -353,7 +353,7 @@ Nexus exposes several Next.js App Router API endpoints under `src/app/api/`. The
   - `401 Unauthorized`: Caller is not logged in.
   - `500 Internal Server Error`: AI generation failure or external provider error.
 - **Background Side Effects:**
-  - If URLs are detected in instruction, calls Firecrawl scrape API to retrieve Markdown documentation.
+  - If URLs are detected in instruction, calls Firecrawl scrape API to retrieve Markdown documentation. Without a configured `FIRECRAWL_API_KEY` this step is skipped, and a page that cannot be scraped is left out. The edit itself continues in both cases.
   - Calls OpenAI API (`gpt-4.1-mini`) with structured object output schema.
 
 ---
@@ -1435,6 +1435,7 @@ tools: [
 - **Convex Operations:** None (External API call).
 - **Behavior & Errors:**
   - Individual URL failures do not abort the entire tool; failed URLs append `{ url, content: "Failed to scrape URL: <url>" }`.
+  - Without a configured `FIRECRAWL_API_KEY` nothing is scraped, and the tool returns a plain message saying so instead of the JSON array.
 - **Tracking:** Executes via `toolStep?.run("scrape-urls")` without `runTrackedTool`.
 
 ---
@@ -1637,7 +1638,7 @@ This section provides a complete, authoritative configuration reference for all 
 | `INNGEST_SIGNING_KEY` | HMAC signing key used to cryptographically verify incoming Inngest execution webhooks. | Server-only | Optional for local dev; Required in production | Hosting Environment (e.g. Vercel) / `.env.local` (if connecting to Inngest Cloud) | Local dev server (`npx inngest-cli dev`) handles execution over local HTTP without a signing key. Required in production to secure `/api/inngest`. |
 | `INNGEST_EVENT_KEY` | Event ingestion key used to publish durable background events to Inngest Cloud. | Server-only | Optional for local dev; Required in production | Hosting Environment (e.g. Vercel) / `.env.local` (if dispatching to Inngest Cloud) | Local Inngest dev server accepts events without an event key. Required in hosted production environments. |
 | `OPENAI_API_KEY` | OpenAI secret API key used for ghost-text suggestions, Cmd+K quick edits, and conversational AI agent steps. | Server-only | Required | `.env.local` / Hosting Environment | Sourced from OpenAI Platform (`sk-proj-...`). Consumed by Vercel AI SDK and Inngest agent workflows on the server. Never expose to client bundles. |
-| `FIRECRAWL_API_KEY` | Firecrawl API key used for web scraping and documentation retrieval during Cmd+K quick edits. | Server-only | Optional | `.env.local` / Hosting Environment | Sourced from Firecrawl Dashboard (`fc-...`). If unset or empty, URL documentation scraping in quick edit gracefully falls back without crashing. |
+| `FIRECRAWL_API_KEY` | Firecrawl API key used for web scraping and documentation retrieval during Cmd+K quick edits and by the `scrapeUrls` tool. | Server-only | Optional | `.env.local` / Hosting Environment | Sourced from Firecrawl Dashboard (`fc-...`). The client is created on first use. If the key is unset, empty, or still the placeholder from an older `.env.example`, URLs are not scraped and everything else works. |
 | `NEXT_PUBLIC_SENTRY_DSN` | Sentry Data Source Name for client-side browser runtime error capturing. | Public (Client bundle) | Optional | `.env.local` / Hosting Environment | If unset or empty, client-side Sentry initialization is disabled. Embedded into browser JavaScript at build time. Must never contain server secrets. |
 | `SENTRY_DSN` | Sentry Data Source Name for Node.js server and edge runtime error capturing. | Server-only | Optional | `.env.local` / Hosting Environment | If unset or empty, server and edge Sentry reporting is disabled. Consumed in `sentry.server.config.ts` and `sentry.edge.config.ts`. Strictly server-side. |
 

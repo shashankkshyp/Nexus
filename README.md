@@ -115,7 +115,7 @@ Open `.env.local` in your editor. Refer to [.env.example](.env.example) for deta
 
 `NEXT_PUBLIC_APP_URL`, the Clerk sign-in/sign-up URLs, the Sentry DSNs, and the Inngest keys are optional for local development; the local Inngest dev server does not need keys.
 
-`FIRECRAWL_API_KEY` is only needed for URL documentation scraping. If you do not use Firecrawl, keep the placeholder value from `.env.example` instead of leaving it blank: the Firecrawl client is created at startup and rejects an empty key.
+`FIRECRAWL_API_KEY` is only needed to read the URLs in quick edits and in the chat. Leave it empty if you do not use Firecrawl: URLs are then skipped and everything else works.
 
 For the complete environment-variable reference, including public/server scope, required versus optional settings, and local versus production configuration, see the [Environment Variables and Deployment Configuration Guide](docs/architecture.md#environment-variables-and-deployment-configuration).
 
@@ -301,9 +301,9 @@ For faster iteration, individual checks remain available: `npm test`, `npm run t
 - **Cause:** `NEXT_PUBLIC_CONVEX_URL` is empty or undefined.
 - **Fix:** Run `npx convex dev` to re-populate `.env.local`, or copy the URL from your Convex Dashboard.
 
-### 3. `API key is required for the cloud API` (Firecrawl)
-- **Cause:** `FIRECRAWL_API_KEY` is not set when calling Cmd+K quick edit with external URLs.
-- **Fix:** Obtain a free API key at [firecrawl.dev](https://firecrawl.dev) and add `FIRECRAWL_API_KEY=fc-...` to `.env.local`.
+### 3. URLs in a quick edit or chat message are not read (Firecrawl)
+- **Cause:** `FIRECRAWL_API_KEY` is empty or still the placeholder from an older `.env.example`, so URL scraping is switched off.
+- **Fix:** Obtain a free API key at [firecrawl.dev](https://firecrawl.dev), add `FIRECRAWL_API_KEY=fc-...` to `.env.local`, and restart `npm run dev`.
 
 ### 4. GitHub Import/Export: `GitHub token not found`
 - **Cause:** The signed-in user has not authorized GitHub OAuth through Clerk, or the required OAuth scopes were not requested.

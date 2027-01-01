@@ -23,9 +23,7 @@ vi.mock("ai", () => ({
 }));
 
 vi.mock("@/lib/firecrawl", () => ({
-  firecrawl: {
-    scrape: vi.fn(async () => ({ markdown: "" })),
-  },
+  getFirecrawl: () => null,
 }));
 
 vi.mock("@/lib/ai-rate-limit", () => ({
