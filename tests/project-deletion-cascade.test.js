@@ -89,6 +89,11 @@ function loadConvexProjectsModule() {
         },
       };
     }
+    if (id === "../src/lib/project-name") {
+      return {
+        validateProjectName: (name) => name.trim(),
+      };
+    }
     return cjsRequire(id);
   };
 
