@@ -12,6 +12,7 @@ import {
   getLanguageName,
   hasLanguageGrammar,
 } from "../extensions/language-extension";
+import { countPresentUsers } from "../extensions/remote-cursors";
 import { TopNavigation } from "./top-navigation";
 import { FileBreadcrumbs } from "./file-breadcrumbs";
 import { Id } from "../../../../convex/_generated/dataModel";
@@ -269,8 +270,8 @@ export const EditorView = ({
                     <UsersIcon className="size-3" />
                     <span>
                       {fileCollaborators.length > 0
-                        ? `${fileCollaborators.length} on file`
-                        : `${projectCollaborators.length} active`}
+                        ? `${countPresentUsers(fileCollaborators)} on file`
+                        : `${countPresentUsers(projectCollaborators)} active`}
                     </span>
                   </span>
                   {hasOverlappingEdit && (

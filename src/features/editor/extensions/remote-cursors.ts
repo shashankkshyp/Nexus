@@ -24,6 +24,10 @@ export interface RemoteCursorPresence {
   cursor?: RemoteCursor;
 }
 
+/** Count people once even when they have several active tabs. */
+export const countPresentUsers = (entries: RemoteCursorPresence[]): number =>
+  new Set(entries.map((entry) => entry.userId)).size;
+
 export const setRemoteCursorsEffect =
   StateEffect.define<RemoteCursorPresence[]>();
 
