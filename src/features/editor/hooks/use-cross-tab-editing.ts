@@ -36,6 +36,7 @@ export function useCrossTabEditing(projectId: Id<"projects">, openTabs: FileId[]
       channel.current = null;
       activeLeases.forEach((lease) => lease.stop());
       activeLeases.clear();
+      setStatuses(new Map());
     };
   }, [projectId, storageKey]);
 
