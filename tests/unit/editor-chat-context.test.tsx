@@ -5,6 +5,7 @@ import {
   appendSelectedCodeToDraft,
   formatSelectedCodeContext,
   getLanguageIdentifier,
+  getQuickEditShortcutLabel,
   type SelectedCodeContext,
 } from "@/features/editor/extensions/selection-tooltip";
 
@@ -18,6 +19,16 @@ const context = (overrides: Partial<SelectedCodeContext> = {}): SelectedCodeCont
   endLine: 18,
   conversationId: "conv_1" as SelectedCodeContext["conversationId"],
   ...overrides,
+});
+
+describe("Quick Edit shortcut label", () => {
+  it.each(["MacIntel", "iPhone", "iPad"])("uses Cmd on %s", (platform) => {
+    expect(getQuickEditShortcutLabel(platform)).toBe("Cmd+K");
+  });
+
+  it.each(["Win32", "Linux x86_64", ""])("uses Ctrl on %s", (platform) => {
+    expect(getQuickEditShortcutLabel(platform)).toBe("Ctrl+K");
+  });
 });
 
 describe("editor chat context", () => {
