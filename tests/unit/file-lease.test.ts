@@ -177,7 +177,7 @@ describe("file editing leases", () => {
     const key = "nexus:editor-lease:project:file";
     let reads = 0;
     const original = Storage.prototype.getItem;
-    vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (storageKey: string) {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, storageKey: string) {
       if (storageKey === key) {
         reads += 1;
         if (reads === 2) {
