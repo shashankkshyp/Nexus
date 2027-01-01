@@ -56,6 +56,7 @@ export const PreviewView = ({
     status,
     previewUrl,
     error,
+    errorKind,
     restart,
     isSyncing,
     syncError,
@@ -248,13 +249,21 @@ export const PreviewView = ({
               className="min-h-0"
             >
               {error && (
-                <div className="size-full flex items-center justify-center text-muted-foreground">
+                <div
+                  role={errorKind === "timeout" ? "alert" : undefined}
+                  className="size-full flex items-center justify-center text-muted-foreground p-4"
+                >
                   <div className="flex flex-col items-center gap-2 max-w-md mx-auto text-center">
-                    <AlertTriangleIcon className="size-6" />
+                    <AlertTriangleIcon className="size-6 text-destructive" />
+                    {errorKind === "timeout" && (
+                      <p className="text-sm font-semibold text-foreground">
+                        Preview boot timed out
+                      </p>
+                    )}
                     <p className="text-sm font-medium">{error}</p>
                     <Button size="sm" variant="outline" onClick={restart}>
                       <RefreshCwIcon className="size-4" />
-                      Restart
+                      {errorKind === "timeout" ? "Retry" : "Restart"}
                     </Button>
                   </div>
                 </div>
@@ -264,7 +273,9 @@ export const PreviewView = ({
                 <div className="size-full flex items-center justify-center text-muted-foreground">
                   <div className="flex flex-col items-center gap-2 max-w-md mx-auto text-center">
                     <Loader2Icon className="size-6 animate-spin" />
-                    <p className="text-sm font-medium">Installing...</p>
+                    <p className="text-sm font-medium">
+                      {status === "booting" ? "Starting WebContainer..." : "Installing..."}
+                    </p>
                   </div>
                 </div>
               )}

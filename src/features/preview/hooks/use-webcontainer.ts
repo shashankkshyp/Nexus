@@ -20,12 +20,64 @@ import { usePreviewFiles } from "@/features/projects/hooks/use-files";
 
 import { Id } from "../../../../convex/_generated/dataModel";
 
+export const DEFAULT_WEBCONTAINER_BOOT_TIMEOUT_MS = 30_000;
+
+export class WebContainerBootTimeoutError extends Error {
+  readonly timeoutMs: number;
+
+  constructor(timeoutMs: number) {
+    const seconds = Math.max(1, Math.round(timeoutMs / 1000));
+    super(
+      `WebContainer took too long to start (timed out after ${seconds}s). Please retry or verify your browser supports cross-origin isolation.`,
+    );
+    this.name = "WebContainerBootTimeoutError";
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+export type WebContainerErrorKind = "timeout" | "error" | null;
+
 // Singleton WebContainer instance
 let webcontainerInstance: WebContainer | null = null;
 let bootPromise: Promise<WebContainer> | null = null;
 let activeContainerProjectId: string | null = null;
+let bootGeneration = 0;
 
-const getWebContainer = async (projectId: string): Promise<WebContainer> => {
+const withBootTimeout = <T,>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  onTimeout: () => void,
+): Promise<T> => {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timeoutId = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      onTimeout();
+      reject(new WebContainerBootTimeoutError(timeoutMs));
+    }, timeoutMs);
+
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
+        resolve(value);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
+        reject(err);
+      },
+    );
+  });
+};
+
+const getWebContainer = async (
+  projectId: string,
+  bootTimeoutMs: number = DEFAULT_WEBCONTAINER_BOOT_TIMEOUT_MS,
+): Promise<WebContainer> => {
   if (webcontainerInstance && activeContainerProjectId === projectId) {
     return webcontainerInstance;
   }
@@ -34,14 +86,54 @@ const getWebContainer = async (projectId: string): Promise<WebContainer> => {
     teardownWebContainer();
   }
 
-  if (!bootPromise) bootPromise = WebContainer.boot({ coep: "credentialless" });
+  if (!bootPromise) {
+    const currentGeneration = ++bootGeneration;
+    const rawBoot = WebContainer.boot({ coep: "credentialless" });
+    bootPromise = rawBoot.then(
+      (instance) => {
+        if (currentGeneration !== bootGeneration) {
+          try {
+            instance.teardown();
+          } catch {
+            // Ignore late teardown errors
+          }
+          throw new Error("WebContainer boot was superseded by a newer attempt.");
+        }
+        return instance;
+      },
+      (err) => {
+        if (currentGeneration === bootGeneration) {
+          bootPromise = null;
+        }
+        throw err;
+      },
+    );
+  }
 
-  webcontainerInstance = await bootPromise;
+  const activeGeneration = bootGeneration;
+  const activeBootPromise = bootPromise;
+  const instance = await withBootTimeout(
+    activeBootPromise,
+    bootTimeoutMs,
+    () => {
+      if (activeGeneration === bootGeneration) {
+        bootGeneration += 1;
+        bootPromise = null;
+      }
+    },
+  );
+
+  if (activeGeneration !== bootGeneration) {
+    throw new Error("WebContainer boot was superseded by a newer attempt.");
+  }
+
+  webcontainerInstance = instance;
   activeContainerProjectId = projectId;
-  return webcontainerInstance;
+  return instance;
 };
 
 const teardownWebContainer = () => {
+  bootGeneration += 1;
   if (webcontainerInstance) {
     try {
       webcontainerInstance.teardown();
@@ -57,6 +149,7 @@ const teardownWebContainer = () => {
 interface UseWebContainerProps {
   projectId: Id<"projects">;
   enabled: boolean;
+  bootTimeoutMs?: number;
   settings?: {
     installCommand?: string;
     devCommand?: string;
@@ -81,6 +174,7 @@ const getUserSafeSyncError = (error: unknown): string => {
 export const useWebContainer = ({
   projectId,
   enabled,
+  bootTimeoutMs = DEFAULT_WEBCONTAINER_BOOT_TIMEOUT_MS,
   settings,
 }: UseWebContainerProps) => {
   const [status, setStatus] = useState<
@@ -88,6 +182,7 @@ export const useWebContainer = ({
   >("idle");
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [errorKind, setErrorKind] = useState<WebContainerErrorKind>(null);
   const [restartKey, setRestartKey] = useState(0);
   const [terminalOutput, setTerminalOutput] = useState("");
   const [isSyncing, setIsSyncing] = useState(false);
@@ -96,6 +191,7 @@ export const useWebContainer = ({
 
   const containerRef = useRef<WebContainer | null>(null);
   const hasStartedRef = useRef(false);
+  const bootRunIdRef = useRef(0);
   const previousSnapshotRef = useRef<FileTreeSnapshot>({
     files: new Map(),
     binaryFiles: new Map(),
@@ -141,9 +237,11 @@ export const useWebContainer = ({
       syncQueueRef.current = Promise.resolve();
       syncSequenceRef.current += 1;
       activeSyncCountRef.current = 0;
+      bootRunIdRef.current += 1;
       setStatus("idle");
       setPreviewUrl(null);
       setError(null);
+      setErrorKind(null);
       setTerminalOutput("");
       setIsSyncing(false);
       setSyncError(null);
@@ -208,20 +306,23 @@ export const useWebContainer = ({
     }
 
     hasStartedRef.current = true;
+    const runId = ++bootRunIdRef.current;
     let isMounted = true;
+    const isActiveRun = () => isMounted && runId === bootRunIdRef.current;
 
     const start = async () => {
       try {
         setStatus("booting");
         setError(null);
+        setErrorKind(null);
         setTerminalOutput("");
 
         const isReusingProjectContainer =
           webcontainerInstance !== null &&
           activeContainerProjectId === projectId;
 
-        const container = await getWebContainer(projectId);
-        if (!isMounted) return;
+        const container = await getWebContainer(projectId, bootTimeoutMs);
+        if (!isActiveRun()) return;
         containerRef.current = container;
 
         const initialFiles = filesRef.current;
@@ -398,8 +499,9 @@ export const useWebContainer = ({
         }).catch(() => {});
 
       } catch (err) {
-        if (!isMounted) return;
+        if (!isActiveRun()) return;
         if (err instanceof PreviewSyncError) setSyncError(err.message);
+        setErrorKind(err instanceof WebContainerBootTimeoutError ? "timeout" : "error");
         setError(err instanceof Error ? err.message : "Unknown error");
         setStatus("error");
       }
@@ -429,6 +531,7 @@ export const useWebContainer = ({
   }, [
     projectId,
     enabled,
+    bootTimeoutMs,
     readyProjectId,
     restartKey,
     settings?.devCommand,
@@ -578,18 +681,24 @@ export const useWebContainer = ({
       syncQueueRef.current = Promise.resolve();
       syncSequenceRef.current += 1;
       activeSyncCountRef.current = 0;
+      bootRunIdRef.current += 1;
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setIsSyncing(false);
       setSyncError(null);
       setStatus("idle");
       setPreviewUrl(null);
       setError(null);
+      setErrorKind(null);
     }
   }, [enabled]);
 
   // Restart the WebContainer processes, preserving the container for dependency reuse
   // unless recovering from an error state.
   const restart = useCallback(() => {
+    if (status === "booting") {
+      return;
+    }
+
     if (shellInputWriterRef.current) {
       shellInputWriterRef.current.releaseLock();
       shellInputWriterRef.current = null;
@@ -613,6 +722,7 @@ export const useWebContainer = ({
       containerRef.current = null;
     }
 
+    bootRunIdRef.current += 1;
     hasStartedRef.current = false;
     previousSnapshotRef.current = { files: new Map(), binaryFiles: new Map(), directories: new Set() };
     syncQueueRef.current = Promise.resolve();
@@ -621,6 +731,7 @@ export const useWebContainer = ({
     setStatus("idle");
     setPreviewUrl(null);
     setError(null);
+    setErrorKind(null);
     setIsSyncing(false);
     setSyncError(null);
     setRestartKey((k) => k + 1);
@@ -636,6 +747,7 @@ export const useWebContainer = ({
     status,
     previewUrl,
     error,
+    errorKind,
     restart,
     isSyncing,
     syncError,
