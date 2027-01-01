@@ -4,6 +4,7 @@ import { auth, clerkClient } from "@clerk/nextjs/server";
 
 import { inngest } from "@/inngest/client";
 import { convex } from "@/lib/convex-client";
+import { githubRepoNameSchema } from "@/lib/github-repo-name";
 
 import { api } from "../../../../../convex/_generated/api";
 import { Id } from "../../../../../convex/_generated/dataModel";
@@ -12,7 +13,7 @@ export const requestSchema = z
   .object({
     mode: z.enum(["create", "sync"]).optional(),
     projectId: z.string(),
-    repoName: z.string().min(1).max(100).optional(),
+    repoName: githubRepoNameSchema.optional(),
     visibility: z.enum(["public", "private"]).default("private"),
     description: z.string().max(350).optional(),
     commitMessage: z.string().trim().min(1).max(200).optional(),
@@ -65,8 +66,28 @@ export async function POST(request: Request) {
     );
   }
 
-  const body = await request.json();
-  const parsed = requestSchema.parse(body);
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json(
+      { error: "Invalid JSON body" },
+      { status: 400 }
+    );
+  }
+
+  const result = requestSchema.safeParse(body);
+  if (!result.success) {
+    const repoNameIssue = result.error.issues.find(
+      (issue) => issue.path[0] === "repoName"
+    );
+    return NextResponse.json(
+      { error: repoNameIssue?.message ?? "Invalid request body" },
+      { status: 400 }
+    );
+  }
+
+  const parsed = result.data;
   const projectId = parsed.projectId;
   const mode: "create" | "sync" = parsed.mode ?? "create";
 

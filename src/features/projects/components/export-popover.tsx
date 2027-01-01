@@ -31,6 +31,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { githubRepoNameSchema } from "@/lib/github-repo-name";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -48,14 +49,7 @@ import { Id } from "../../../../convex/_generated/dataModel";
 import Link from "next/link";
 
 const formSchema = z.object({
-  repoName: z
-    .string()
-    .min(1, "Repository name is required")
-    .max(100, "Repository name is too long")
-    .regex(
-      /^[a-zA-Z0-9._-]+$/,
-      "Only alphanumeric characters, hyphens, underscores, and dots are allowed"
-    ),
+  repoName: githubRepoNameSchema,
   visibility: z.enum(["public", "private"]),
   description: z.string().max(350, "Description is too long"),
 });
