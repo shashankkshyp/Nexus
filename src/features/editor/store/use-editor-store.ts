@@ -98,7 +98,7 @@ interface EditorStore {
   resolveConflictMerge: (
     projectId: Id<"projects">,
     fileId: Id<"files">
-  ) => void;
+  ) => boolean;
 }
 
 export const useEditorStore = create<EditorStore>()((set, get) => ({
@@ -340,11 +340,15 @@ export const useEditorStore = create<EditorStore>()((set, get) => ({
       });
     } else {
       const isDirty = content !== current.savedContent;
+      const merge = current.hasConflict && current.remoteContent !== null
+        ? threeWayMerge(current.savedContent, content, current.remoteContent)
+        : null;
       tabData.set(fileId, {
         ...current,
         buffer: content,
         isDirty,
         saveError: null,
+        ...(merge ? { mergedContent: merge.merged, mergeConflictCount: merge.conflictCount } : {}),
       });
     }
 
@@ -578,13 +582,14 @@ export const useEditorStore = create<EditorStore>()((set, get) => ({
   resolveConflictMerge: (projectId, fileId) => {
     const tabs = new Map(get().tabs);
     const state = tabs.get(projectId);
-    if (!state) return;
+    if (!state) return false;
 
     const tabData = new Map(state.tabData);
     const current = tabData.get(fileId);
-    if (!current || current.mergedContent === null) return;
+    if (!current || current.remoteContent === null) return false;
 
-    const merged = current.mergedContent;
+    const merge = threeWayMerge(current.savedContent, current.buffer, current.remoteContent);
+    const merged = merge.merged;
     tabData.set(fileId, {
       ...current,
       buffer: merged,
@@ -598,5 +603,6 @@ export const useEditorStore = create<EditorStore>()((set, get) => ({
 
     tabs.set(projectId, { ...state, tabData });
     set({ tabs });
+    return merge.clean;
   },
 }));

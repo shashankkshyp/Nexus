@@ -19,6 +19,31 @@ describe("threeWayMerge", () => {
     expect(result.merged).toBe("ALPHA\nbeta\ngamma\nDELTA");
   });
 
+  it("combines adjacent replacements without a conflict", () => {
+    const result = threeWayMerge("a\nb\nc", "a\nB\nc", "a\nb\nC");
+    expect(result).toEqual({ merged: "a\nB\nC", clean: true, conflictCount: 0 });
+  });
+
+  it.each([
+    ["START\na\nb", "A\nb", "START\nA\nb"],
+    ["a\nb\nEND", "a\nB", "a\nB\nEND"],
+    ["START\na\nb", "a\nB", "START\na\nB"],
+  ])("preserves insertions at file boundaries", (local, remote, merged) => {
+    expect(threeWayMerge("a\nb", local, remote)).toEqual({
+      merged, clean: true, conflictCount: 0,
+    });
+  });
+
+  it("bounds work for large changed regions and preserves both sides", () => {
+    const base = Array.from({ length: 1100 }, (_, i) => "base" + i).join("\n");
+    const local = base.replaceAll("base", "local");
+    const remote = base.replaceAll("base", "remote");
+    const result = threeWayMerge(base, local, remote);
+    expect(result.clean).toBe(false);
+    expect(result.merged).toContain(local);
+    expect(result.merged).toContain(remote);
+  });
+
   it("returns the changed side when only the local side changed", () => {
     const result = threeWayMerge("a\nb\nc", "a\nB\nc", "a\nb\nc");
 
@@ -93,6 +118,13 @@ describe("hasConflictMarkers", () => {
       true
     );
   });
+
+  it.each(["=======", ">>>>>>> Remote", "<<<<<<< Local"])(
+    "detects a remaining marker after partial removal: %s",
+    (marker) => {
+      expect(hasConflictMarkers("text\n" + marker + "\nother")).toBe(true);
+    }
+  );
 
   it("returns false for clean content", () => {
     expect(hasConflictMarkers("const x = 1;\n")).toBe(false);

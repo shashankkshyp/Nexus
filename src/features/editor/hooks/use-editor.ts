@@ -112,7 +112,7 @@ export const useEditor = (projectId: Id<"projects">) => {
 
   const resolveConflictMerge = useCallback(
     (fileId: Id<"files">) => {
-      store.resolveConflictMerge(projectId, fileId);
+      return store.resolveConflictMerge(projectId, fileId);
     },
     [store, projectId]
   );

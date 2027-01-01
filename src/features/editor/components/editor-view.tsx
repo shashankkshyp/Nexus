@@ -166,11 +166,10 @@ export const EditorView = ({
     if (!activeTabId) return;
     // Apply the three-way merge, then persist it through the normal save path.
     // Overlapping edits keep their conflict markers and are not auto-saved here.
-    resolveConflictMerge(activeTabId);
-    if (mergeConflictCount === 0) {
+    if (resolveConflictMerge(activeTabId)) {
       performSave(activeTabId);
     }
-  }, [activeTabId, mergeConflictCount, resolveConflictMerge, performSave]);
+  }, [activeTabId, resolveConflictMerge, performSave]);
 
   const handleBufferChange = useCallback(
     (newContent: string) => {

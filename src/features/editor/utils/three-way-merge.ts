@@ -24,7 +24,7 @@ interface Chunk {
   otherEnd: number;
 }
 
-function lcsMatches(base: string[], other: string[]): Array<[number, number]> {
+function computeLcsMatches(base: string[], other: string[]): Array<[number, number]> {
   const n = base.length;
   const m = other.length;
   const table: number[][] = Array.from({ length: n + 1 }, () =>
@@ -53,6 +53,37 @@ function lcsMatches(base: string[], other: string[]): Array<[number, number]> {
     } else {
       j++;
     }
+  }
+  return pairs;
+}
+
+// Bound the quadratic table. Large changed regions are treated as a single
+// replacement, which may produce a conservative conflict.
+function lcsMatches(base: string[], other: string[]): Array<[number, number]> {
+  let prefix = 0;
+  while (prefix < base.length && prefix < other.length && base[prefix] === other[prefix]) {
+    prefix++;
+  }
+  let suffix = 0;
+  while (
+    suffix < base.length - prefix &&
+    suffix < other.length - prefix &&
+    base[base.length - suffix - 1] === other[other.length - suffix - 1]
+  ) {
+    suffix++;
+  }
+
+  const pairs: Array<[number, number]> = [];
+  for (let i = 0; i < prefix; i++) pairs.push([i, i]);
+  const baseMiddle = base.slice(prefix, base.length - suffix);
+  const otherMiddle = other.slice(prefix, other.length - suffix);
+  if ((baseMiddle.length + 1) * (otherMiddle.length + 1) <= 1_000_000) {
+    for (const [i, j] of computeLcsMatches(baseMiddle, otherMiddle)) {
+      pairs.push([i + prefix, j + prefix]);
+    }
+  }
+  for (let i = suffix; i > 0; i--) {
+    pairs.push([base.length - i, other.length - i]);
   }
   return pairs;
 }
@@ -133,51 +164,61 @@ export function threeWayMerge(
 
     const regionStart = cursor;
     let regionEnd = cursor;
-    let localStart: number | null = null;
-    let localEnd = 0;
-    let remoteStart: number | null = null;
-    let remoteEnd = 0;
+    const localRegionChunks: Chunk[] = [];
+    const remoteRegionChunks: Chunk[] = [];
 
-    let expanded = true;
-    while (expanded) {
-      expanded = false;
-      while (
-        localIndex < localChunks.length &&
-        localChunks[localIndex].baseStart <= regionEnd
-      ) {
-        const chunk = localChunks[localIndex++];
-        if (localStart === null) localStart = chunk.otherStart;
-        localEnd = chunk.otherEnd;
-        if (chunk.baseEnd > regionEnd) {
-          regionEnd = chunk.baseEnd;
-          expanded = true;
-        }
+    // Insertions at a boundary precede replacements there. Two insertions
+    // at the same position overlap each other.
+    const takeLocal = (localIndex < localChunks.length && localChunks[localIndex].baseStart === cursor &&
+      (remoteIndex >= remoteChunks.length || remoteChunks[remoteIndex].baseStart !== cursor ||
+        localChunks[localIndex].baseEnd <= remoteChunks[remoteIndex].baseEnd)) ||
+      !(remoteIndex < remoteChunks.length && remoteChunks[remoteIndex].baseStart === cursor);
+    const first = takeLocal ? localChunks[localIndex++] : remoteChunks[remoteIndex++];
+    (takeLocal ? localRegionChunks : remoteRegionChunks).push(first);
+    regionEnd = first.baseEnd;
+
+    const overlaps = (chunk: Chunk) =>
+      chunk.baseStart < regionEnd ||
+      (regionStart === regionEnd && chunk.baseStart === regionStart && chunk.baseEnd === regionStart);
+
+    while (true) {
+      const localChunk = localChunks[localIndex];
+      const remoteChunk = remoteChunks[remoteIndex];
+      const useLocal = localChunk !== undefined && overlaps(localChunk);
+      const useRemote = remoteChunk !== undefined && overlaps(remoteChunk);
+      if (!useLocal && !useRemote) break;
+      if (useLocal) {
+        localRegionChunks.push(localChunk);
+        localIndex++;
+        regionEnd = Math.max(regionEnd, localChunk.baseEnd);
       }
-      while (
-        remoteIndex < remoteChunks.length &&
-        remoteChunks[remoteIndex].baseStart <= regionEnd
-      ) {
-        const chunk = remoteChunks[remoteIndex++];
-        if (remoteStart === null) remoteStart = chunk.otherStart;
-        remoteEnd = chunk.otherEnd;
-        if (chunk.baseEnd > regionEnd) {
-          regionEnd = chunk.baseEnd;
-          expanded = true;
-        }
+      if (useRemote) {
+        remoteRegionChunks.push(remoteChunk);
+        remoteIndex++;
+        regionEnd = Math.max(regionEnd, remoteChunk.baseEnd);
       }
     }
 
     const baseRegion = baseLines.slice(regionStart, regionEnd);
-    const localRegion =
-      localStart === null ? baseRegion : localLines.slice(localStart, localEnd);
-    const remoteRegion =
-      remoteStart === null ? baseRegion : remoteLines.slice(remoteStart, remoteEnd);
+    const renderRegion = (chunks: Chunk[], lines: string[]) => {
+      const result: string[] = [];
+      let position = regionStart;
+      for (const chunk of chunks) {
+        result.push(...baseLines.slice(position, chunk.baseStart));
+        result.push(...lines.slice(chunk.otherStart, chunk.otherEnd));
+        position = chunk.baseEnd;
+      }
+      result.push(...baseLines.slice(position, regionEnd));
+      return result;
+    };
+    const localRegion = renderRegion(localRegionChunks, localLines);
+    const remoteRegion = renderRegion(remoteRegionChunks, remoteLines);
 
     if (arraysEqual(localRegion, remoteRegion)) {
       merged.push(...localRegion);
-    } else if (localStart === null) {
+    } else if (localRegionChunks.length === 0) {
       merged.push(...remoteRegion);
-    } else if (remoteStart === null) {
+    } else if (remoteRegionChunks.length === 0) {
       merged.push(...localRegion);
     } else {
       conflictCount++;
@@ -202,5 +243,7 @@ export function threeWayMerge(
 
 /** True when the content still contains an unresolved conflict marker. */
 export function hasConflictMarkers(content: string): boolean {
-  return content.includes(CONFLICT_MARKER_START);
+  return content.includes(CONFLICT_MARKER_START) || content.split("\n").some((line) =>
+    [CONFLICT_MARKER_START, CONFLICT_MARKER_MIDDLE, CONFLICT_MARKER_END].includes(line.trim())
+  );
 }
