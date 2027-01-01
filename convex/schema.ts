@@ -91,6 +91,10 @@ export default defineSchema({
         envVariables: v.optional(v.record(v.string(), v.string())),
       }),
     ),
+    deletionState: v.optional(
+      v.union(v.literal("deleting"), v.literal("failed")),
+    ),
+    deletionError: v.optional(v.string()),
   }).index("by_owner", ["ownerId"]),
 
   files: defineTable({
