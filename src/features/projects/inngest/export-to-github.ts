@@ -7,7 +7,13 @@ import { inngest } from "@/inngest/client";
 
 import { api } from "../../../../convex/_generated/api";
 import { Doc, Id } from "../../../../convex/_generated/dataModel";
-import { mapWithConcurrency, withExponentialBackoff, isRateLimitOrTransientError } from "./utils";
+import { assertProjectOwnership, resolveUserGithubToken } from "./github-auth";
+import {
+  isRateLimitOrTransientError,
+  mapWithConcurrency,
+  sanitizeErrorForLog,
+  withExponentialBackoff,
+} from "./utils";
 
 interface ExportToGithubEvent {
   projectId: Id<"projects">;
@@ -20,7 +26,7 @@ interface ExportToGithubEvent {
   visibility?: "public" | "private";
   description?: string;
   commitMessage?: string;
-  githubToken: string;
+  userId: string;
 }
 
 type ActiveRunCheck =
@@ -145,7 +151,7 @@ export const exportToGithub = inngest.createFunction(
       visibility = "private",
       description,
       commitMessage,
-      githubToken,
+      userId,
     } = event.data as ExportToGithubEvent;
     const mode: "create" | "sync" = eventMode === "sync" ? "sync" : "create";
 
@@ -242,6 +248,12 @@ export const exportToGithub = inngest.createFunction(
       return skippedResult(initialCheck.reason);
     }
 
+    // The userId travels in the event payload, so ownership is re-verified
+    // against the authoritative project record before any credentialed work.
+    await step.run("verify-project-ownership", async () => {
+      await assertProjectOwnership(internalKey, projectId, userId);
+    });
+
     // Set status to exporting (guarded by exportRunId)
     await step.run("set-exporting-status", async () => {
       await convex.mutation(api.system.updateExportStatus, {
@@ -252,6 +264,9 @@ export const exportToGithub = inngest.createFunction(
       });
     });
 
+    // Resolve the OAuth token from Clerk inside the worker so it never enters
+    // the event payload, a step input/output, or a log.
+    const githubToken = await resolveUserGithubToken(userId);
     const octokit = new Octokit({ auth: githubToken });
 
     // Get authenticated user
@@ -591,8 +606,7 @@ export const exportToGithub = inngest.createFunction(
                   encoding = "base64";
                 } catch (err) {
                   console.error(
-                    `Failed to fetch storage file for ${path}:`,
-                    err,
+                    `Failed to fetch storage file for ${path}: ${sanitizeErrorForLog(err)}`,
                   );
                   batchFailed++;
                   return;
@@ -622,7 +636,9 @@ export const exportToGithub = inngest.createFunction(
                   sha: blob.sha,
                 });
               } catch (err) {
-                console.error(`Failed to create blob for ${path}:`, err);
+                console.error(
+                  `Failed to create blob for ${path}: ${sanitizeErrorForLog(err)}`,
+                );
                 batchFailed++;
               }
             },

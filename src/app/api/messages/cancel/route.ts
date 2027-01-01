@@ -51,49 +51,35 @@ export async function POST(request: Request) {
     );
   }
 
-  const processingMessages = await convex.query(
-    api.system.getProcessingMessages,
+  const { cancelled } = await convex.mutation(
+    api.system.cancelProcessingMessages,
     {
       internalKey,
       projectId: projectId as Id<"projects">,
-    }
+      summary: "Request cancelled by user",
+    },
   );
 
-  if (processingMessages.length === 0) {
+  if (cancelled.length === 0) {
     return NextResponse.json({ success: true, cancelled: false });
   }
 
-  const cancelledIds = await Promise.all(
-    processingMessages.map(async (msg) => {
-      await inngest.send({
+  // Emit scoped cancel events after the atomic Convex transition has committed.
+  await Promise.all(
+    cancelled.map((msg) =>
+      inngest.send({
         name: "message/cancel",
         data: {
-          messageId: msg._id,
+          messageId: msg.messageId,
+          ...(msg.executionId ? { executionId: msg.executionId } : {}),
         },
-      });
-
-      await convex.mutation(api.system.updateMessageStatus, {
-        internalKey,
-        messageId: msg._id,
-        status: "cancelled",
-      });
-
-      await convex.mutation(api.system.recordExecutionEnd, {
-        internalKey,
-        conversationId: msg.conversationId,
-        messageId: msg._id,
-        executionId: `exec-${msg._id}`,
-        status: "cancelled",
-        summary: "Request cancelled by user",
-      });
-
-      return msg._id;
-    })
+      }),
+    ),
   );
 
   return NextResponse.json({
     success: true,
     cancelled: true,
-    messageIds: cancelledIds,
+    messageIds: cancelled.map((msg) => msg.messageId),
   });
 };

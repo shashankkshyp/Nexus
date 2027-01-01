@@ -39,6 +39,12 @@ function loadTsModule(relPath) {
     if (id.endsWith("convex/fileNames")) {
       return loadTsModule("convex/fileNames.ts");
     }
+    if (id === "./github-auth") {
+      return {
+        assertProjectOwnership: async () => {},
+        resolveUserGithubToken: async () => "test-token",
+      };
+    }
     return cjsRequire(id);
   };
 
