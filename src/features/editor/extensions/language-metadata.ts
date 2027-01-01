@@ -9,6 +9,8 @@ const LANGUAGE_LABELS: Record<string, string> = {
   md: "Markdown",
   mdx: "Markdown",
   py: "Python",
+  yaml: "YAML",
+  yml: "YAML",
 };
 
 const getExtension = (filename: string): string | undefined =>

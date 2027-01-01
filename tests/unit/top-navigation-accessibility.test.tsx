@@ -76,7 +76,7 @@ vi.mock("@/features/projects/components/preview-view", () => ({
   PreviewView: () => <div data-testid="preview-view" />,
 }));
 vi.mock("@/features/projects/components/export-popover", () => ({
-  ExportPopover: () => <div data-testid="export-popover" />,
+  ExportPopover: () => <button type="button">Export</button>,
 }));
 vi.mock("allotment", () => ({
   Allotment: Object.assign(
@@ -396,13 +396,16 @@ describe("Issue #45 — Code / Preview Tab Accessibility & Keyboard Navigation",
     mockProjectFilesList = [];
   });
 
-  it("C1. exposes role='tablist' with Code and Preview tabs", () => {
+  it("C1. exposes the Code and Preview tablist separately from Export", () => {
     render(<ProjectIdView projectId={"proj_123" as Id<"projects">} />);
     const tablist = screen.getByRole("tablist", { name: "Project views" });
-    expect(tablist).toBeDefined();
-
     const codeTab = screen.getByRole("tab", { name: "Code" });
     const previewTab = screen.getByRole("tab", { name: "Preview" });
+    const exportButton = screen.getByRole("button", { name: "Export" });
+
+    expect(tablist.contains(codeTab)).toBe(true);
+    expect(tablist.contains(previewTab)).toBe(true);
+    expect(tablist.contains(exportButton)).toBe(false);
 
     expect(codeTab).toBeDefined();
     expect(previewTab).toBeDefined();

@@ -248,6 +248,53 @@ describe("Quick Open content search UI & integration (Issue #126)", () => {
     expect(screen.getByText("No matching content found.")).toBeInTheDocument();
   });
 
+  it("focuses the search input when Quick Open is opened with a pointer", async () => {
+    render(<ProjectIdView projectId={projectId} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open Quick Open" }));
+
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText("Search files by name or path...")).toHaveFocus();
+    });
+  });
+
+  it("focuses the search input on keyboard open and after Escape and reopen", async () => {
+    render(<ProjectIdView projectId={projectId} />);
+    const codeTab = screen.getByRole("tab", { name: "Code" });
+    codeTab.focus();
+
+    openQuickOpen();
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText("Search files by name or path...")).toHaveFocus();
+    });
+
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "p", metaKey: true }));
+    });
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText("Search files by name or path...")).toHaveFocus();
+    });
+  });
+
+  it("returns focus to the search input after clicking either search mode", async () => {
+    render(<ProjectIdView projectId={projectId} />);
+    openQuickOpen();
+
+    fireEvent.click(screen.getByRole("button", { name: "Content" }));
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText("Search file contents...")).toHaveFocus();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Files" }));
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText("Search files by name or path...")).toHaveFocus();
+    });
+  });
+
   it("switches back to Files mode when Files button is clicked", () => {
     render(<ProjectIdView projectId={projectId} />);
     openQuickOpen();

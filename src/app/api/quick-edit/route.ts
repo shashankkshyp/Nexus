@@ -6,6 +6,32 @@ import { openai } from "@ai-sdk/openai";
 
 import { enforceAiRateLimit } from "@/lib/ai-rate-limit";
 import { firecrawl } from "@/lib/firecrawl";
+import { assertSafePublicUrl } from "@/lib/url-safety";
+
+export const quickEditRequestSchema = z.object({
+  selectedCode: z
+    .string({
+      error: (issue) =>
+        issue.input === undefined
+          ? "Selected code is required"
+          : "Selected code must be a string",
+    })
+    .max(50_000, "Selected code exceeds maximum size limit")
+    .refine((val) => val.trim().length > 0, "Selected code is required"),
+  fullCode: z
+    .string({ error: "Full code must be a string" })
+    .max(200_000, "Full code exceeds maximum size limit")
+    .optional(),
+  instruction: z
+    .string({
+      error: (issue) =>
+        issue.input === undefined
+          ? "Instruction is required"
+          : "Instruction must be a string",
+    })
+    .max(10_000, "Instruction exceeds maximum size limit")
+    .refine((val) => val.trim().length > 0, "Instruction is required"),
+});
 
 export const quickEditSchema = z.object({
   editedCode: z
@@ -44,7 +70,6 @@ If the instruction is unclear or cannot be applied, return the original code unc
 export async function POST(request: Request) {
   try {
     const { userId } = await auth();
-    const { selectedCode, fullCode, instruction } = await request.json();
 
     if (!userId) {
       return NextResponse.json(
@@ -53,19 +78,28 @@ export async function POST(request: Request) {
       );
     }
 
-    if (!selectedCode) {
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
       return NextResponse.json(
-        { error: "Selected code is required" },
+        { error: "Invalid request body" },
         { status: 400 }
       );
     }
 
-    if (!instruction) {
+    const parseResult = quickEditRequestSchema.safeParse(body);
+    if (!parseResult.success) {
       return NextResponse.json(
-        { error: "Instruction is required" },
+        {
+          error:
+            parseResult.error.issues[0]?.message ?? "Invalid quick edit payload",
+        },
         { status: 400 }
       );
     }
+
+    const { selectedCode, fullCode, instruction } = parseResult.data;
 
     const limited = await enforceAiRateLimit(userId, "quickEdit");
     if (limited) return limited;
@@ -77,6 +111,8 @@ export async function POST(request: Request) {
       const scrapedResults = await Promise.all(
         urls.map(async (url) => {
           try {
+            await assertSafePublicUrl(url);
+
             const result = await firecrawl.scrape(url, {
               formats: ["markdown"],
             });

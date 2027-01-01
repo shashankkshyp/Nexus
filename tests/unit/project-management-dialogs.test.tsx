@@ -49,6 +49,7 @@ vi.mock("@/features/projects/hooks/use-projects", () => ({
   useUpdateProjectSettings: () => mockUpdateProjectSettings,
 }));
 
+import { DeleteProjectDialog } from "@/features/projects/components/delete-project-dialog";
 import { NewProjectDialog } from "@/features/projects/components/new-project-dialog";
 import { ImportGithubDialog } from "@/features/projects/components/import-github-dialog";
 import { Navbar } from "@/features/projects/components/navbar";
@@ -371,6 +372,29 @@ describe("project rename", () => {
     expect(input).toHaveValue("Renamed project");
     await waitFor(() => expect(mockRenameProject).toHaveBeenCalledTimes(1));
   });
+});
+
+it("labels the delete confirmation input and requires an exact project name", () => {
+  render(
+    <DeleteProjectDialog
+      open
+      onOpenChange={vi.fn()}
+      projectName="Current project"
+      onConfirm={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByRole("alertdialog", { name: "Delete project" }))
+    .toHaveAccessibleDescription(/permanently delete the project Current project/);
+  const input = screen.getByRole("textbox", {
+    name: "To confirm, type Current project below:",
+  });
+  const submit = screen.getByRole("button", { name: "Delete project" });
+  expect(submit).toBeDisabled();
+  fireEvent.change(input, { target: { value: "current project" } });
+  expect(submit).toBeDisabled();
+  fireEvent.change(input, { target: { value: "Current project" } });
+  expect(submit).toBeEnabled();
 });
 
 describe("project dialog initial focus", () => {

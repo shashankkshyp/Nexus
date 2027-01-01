@@ -128,6 +128,17 @@ export async function POST(request: Request) {
   });
 
   if (!startResult.started) {
+    if (startResult.reason === "export_in_progress") {
+      return NextResponse.json(
+        {
+          error:
+            "An export is already running for this project. Wait for it to finish or cancel it first.",
+          reason: startResult.reason,
+        },
+        { status: 409 }
+      );
+    }
+
     return NextResponse.json(
       { error: "Unable to start export run", reason: startResult.reason },
       { status: 409 }
@@ -157,10 +168,28 @@ export async function POST(request: Request) {
           userId,
         };
 
-  const event = await inngest.send({
-    name: "github/export.repo",
-    data: eventData,
-  });
+  let event: Awaited<ReturnType<typeof inngest.send>>;
+  try {
+    event = await inngest.send({
+      name: "github/export.repo",
+      data: eventData,
+    });
+  } catch (error) {
+    console.error("Failed to dispatch GitHub export:", error);
+
+    // No worker will finish this run, so release it. Otherwise it would block every later export.
+    await convex.mutation(api.system.updateExportStatus, {
+      internalKey,
+      projectId: projectId as Id<"projects">,
+      exportRunId,
+      status: "failed",
+    });
+
+    return NextResponse.json(
+      { error: "Unable to start the export. Please try again." },
+      { status: 500 }
+    );
+  }
 
   return NextResponse.json({ 
     success: true, 

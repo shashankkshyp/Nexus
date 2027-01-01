@@ -18,6 +18,7 @@ import { FileBreadcrumbs } from "./file-breadcrumbs";
 import { Id } from "../../../../convex/_generated/dataModel";
 import { Button } from "@/components/ui/button";
 import type { SelectedCodeContext } from "../extensions/selection-tooltip";
+import { hasConflictMarkers } from "../utils/three-way-merge";
 
 const DEBOUNCE_MS = 1500;
 
@@ -31,17 +32,22 @@ export const EditorView = ({
   onSelectedCode?: (context: SelectedCodeContext) => void;
 }) => {
   const {
+    openTabs,
     activeTabId,
     getTabData,
     updateBuffer,
     markSavingStart,
     markSavingSuccess,
     markSavingError,
+    markSavingConflict,
     handleRemoteUpdate,
     resolveConflictKeepLocal,
     resolveConflictAcceptRemote,
+    resolveConflictMerge,
     hasDirtyTabs,
   } = useEditor(projectId);
+
+  const { statuses, ownsFile, notifySaved } = useCrossTabEditing(projectId, openTabs);
 
   const {
     lineWrapping,
@@ -65,8 +71,10 @@ export const EditorView = ({
 
   // Cleanup all pending autosave timers on unmount or project change
   useEffect(() => {
+    activeProjectRef.current = projectId;
     const timers = autosaveTimersRef.current;
     return () => {
+      activeProjectRef.current = null;
       timers.forEach((timer) => clearTimeout(timer));
       timers.clear();
     };
@@ -104,6 +112,7 @@ export const EditorView = ({
   const isSaving = activeTabData?.isSaving ?? false;
   const saveError = activeTabData?.saveError ?? null;
   const hasConflict = activeTabData?.hasConflict ?? false;
+  const mergeConflictCount = activeTabData?.mergeConflictCount ?? 0;
 
   const {
     projectCollaborators,
@@ -147,34 +156,66 @@ export const EditorView = ({
           : "text-emerald-500";
 
   // Immediate save implementation (used by debounce and manual shortcut Ctrl+S / Cmd+S)
-  const performSave = useCallback(
-    async (fileId: Id<"files">) => {
+  const performSave: (fileId: Id<"files">) => Promise<void> = useCallback(
+    async function saveFile(fileId: Id<"files">): Promise<void> {
       const existingTimer = autosaveTimersRef.current.get(fileId);
       if (existingTimer) {
         clearTimeout(existingTimer);
         autosaveTimersRef.current.delete(fileId);
       }
 
+      const tab = getTabData(fileId);
+      if (!ownsFile(fileId) || !tab || tab.isSaving) return;
+      const expectedContent = tab.savedContent;
       const contentToSave = markSavingStart(fileId);
       if (contentToSave === null) return;
 
       try {
-        await updateFile({ id: fileId, content: contentToSave });
-        markSavingSuccess(fileId, contentToSave, Date.now());
+        const result = await updateFile({ id: fileId, content: contentToSave, expectedContent });
+        if (result?.status === "conflict") {
+          markSavingConflict(fileId, result.content, result.updatedAt);
+          return;
+        }
+        const updatedAt = result?.updatedAt ?? Date.now();
+        markSavingSuccess(fileId, contentToSave, updatedAt);
+        notifySaved({ fileId, content: contentToSave, updatedAt });
+        const latest = getTabData(fileId);
+        if (activeProjectRef.current === projectId && latest?.isDirty && !latest.hasConflict &&
+            !autosaveTimersRef.current.has(fileId)) {
+          autosaveTimersRef.current.set(fileId, setTimeout(() => void saveFile(fileId), DEBOUNCE_MS));
+        }
       } catch (err: unknown) {
         const errorMsg =
           err instanceof Error ? err.message : "Failed to save file";
         markSavingError(fileId, errorMsg);
       }
     },
-    [markSavingStart, markSavingSuccess, markSavingError, updateFile]
+    [projectId, ownsFile, getTabData, markSavingStart, markSavingSuccess, markSavingError, markSavingConflict, notifySaved, updateFile]
   );
+
+  const previousStatuses = useRef(new Map<Id<"files">, string>());
+  useEffect(() => {
+    for (const [id, status] of statuses) {
+      if ((status === "owned" || status === "unavailable") && previousStatuses.current.get(id) !== status &&
+          getTabData(id)?.isDirty && !getTabData(id)?.hasConflict) void performSave(id);
+    }
+    previousStatuses.current = new Map(statuses);
+  }, [statuses, getTabData, performSave]);
 
   const handleManualSave = useCallback(() => {
     if (activeTabId) {
       performSave(activeTabId);
     }
   }, [activeTabId, performSave]);
+
+  const handleMergeAndSave = useCallback(() => {
+    if (!activeTabId) return;
+    // Apply the three-way merge, then persist it through the normal save path.
+    // Overlapping edits keep their conflict markers and are not auto-saved here.
+    if (resolveConflictMerge(activeTabId)) {
+      performSave(activeTabId);
+    }
+  }, [activeTabId, resolveConflictMerge, performSave]);
 
   const handleBufferChange = useCallback(
     (newContent: string) => {
@@ -186,6 +227,13 @@ export const EditorView = ({
       const existingTimer = autosaveTimersRef.current.get(fileId);
       if (existingTimer) {
         clearTimeout(existingTimer);
+        autosaveTimersRef.current.delete(fileId);
+      }
+
+      // Never autosave unresolved conflict markers onto the remote version;
+      // the user must edit the markers out and save explicitly.
+      if (hasConflictMarkers(newContent)) {
+        return;
       }
 
       const timer = setTimeout(() => {
@@ -325,7 +373,7 @@ export const EditorView = ({
             variant="ghost"
             size="xs"
             onClick={handleManualSave}
-            disabled={!activeTabId || !isDirty || isSaving}
+            disabled={!activeTabId || !isDirty || isSaving || !canEdit}
             aria-label="Save file"
             title="Save file (Ctrl+S / Cmd+S)"
             className="h-5 px-1.5 text-xs text-muted-foreground hover:text-foreground"
@@ -346,16 +394,36 @@ export const EditorView = ({
         </div>
       </div>
 
+      {activeTabId && leaseStatus === "other" && (
+        <div role="status" className="border-b px-4 py-2 text-xs text-muted-foreground">
+          This file is being edited in another browser tab. Close that editor to edit here.
+        </div>
+      )}
+      {activeTabId && leaseStatus === "unavailable" && (
+        <div role="status" className="border-b px-4 py-2 text-xs text-muted-foreground">
+          Browser coordination is unavailable. Saves will check for concurrent changes.
+        </div>
+      )}
+
       {/* Conflict Resolution Banner */}
       {hasConflict && activeTabId && (
         <div className="bg-amber-500/10 border-b border-amber-500/20 px-4 py-2 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <AlertTriangleIcon className="size-4 text-amber-500 shrink-0" />
             <p className="text-xs text-amber-200">
-              <strong className="font-semibold">Conflict Detected:</strong> This file was modified externally (e.g., by the background AI agent). Your local changes have been preserved.
+              <strong className="font-semibold">Conflict Detected:</strong> This file was modified externally (e.g., by the background AI agent). Your local changes have been preserved.{" "}
+              {mergeConflictCount === 0
+                ? "Non-overlapping changes can be merged automatically."
+                : `${mergeConflictCount} overlapping change(s) need manual resolution.`}
             </p>
           </div>
           <div className="flex items-center gap-2">
+            <button
+              onClick={handleMergeAndSave}
+              className="px-2.5 py-1 text-xs font-medium rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 transition-colors"
+            >
+              {mergeConflictCount === 0 ? "Merge changes" : "Resolve overlapping changes"}
+            </button>
             <button
               onClick={() => resolveConflictAcceptRemote(activeTabId)}
               className="px-2.5 py-1 text-xs font-medium rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 transition-colors"
@@ -363,6 +431,7 @@ export const EditorView = ({
               Accept external changes
             </button>
             <button
+              disabled={!canEdit}
               onClick={() => {
                 resolveConflictKeepLocal(activeTabId);
                 performSave(activeTabId);

@@ -1,6 +1,7 @@
 /* eslint-disable react-hooks/purity */
 
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
+import { useMemo } from "react";
 
 import { api } from "../../../../convex/_generated/api";
 import { Id } from "../../../../convex/_generated/dataModel";
@@ -15,10 +16,13 @@ export const useConversation = (id: Id<"conversations"> | null) => {
 };
 
 export const useMessages = (conversationId: Id<"conversations"> | null) => {
-  return useQuery(
+  const { results, status, loadMore } = usePaginatedQuery(
     api.conversations.getMessages,
     conversationId ? { conversationId } : "skip",
+    { initialNumItems: 30 },
   );
+  const messages = useMemo(() => [...results].reverse(), [results]);
+  return { messages, status, loadMore };
 };
 
 export const useConversations = (projectId: Id<"projects">) => {
@@ -148,8 +152,11 @@ export const useDeleteConversation = () => {
 export const useExecutionEvents = (
   conversationId: Id<"conversations"> | null,
 ) => {
-  return useQuery(
+  const { results, status, loadMore } = usePaginatedQuery(
     api.conversations.getExecutionEvents,
     conversationId ? { conversationId } : "skip",
+    { initialNumItems: 30 },
   );
+  const events = useMemo(() => [...results].reverse(), [results]);
+  return { events, status, loadMore };
 };

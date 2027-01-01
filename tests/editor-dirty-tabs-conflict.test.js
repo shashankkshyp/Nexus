@@ -5,8 +5,12 @@ import path from "node:path";
 import ts from "typescript";
 
 // Helper to load and transpile TypeScript file into an isolated CommonJS module
-function loadModule(relPath) {
+function loadModule(relPath, moduleCache = new Map()) {
   const fullPath = path.resolve(process.cwd(), relPath);
+  if (moduleCache.has(fullPath)) {
+    return moduleCache.get(fullPath).exports;
+  }
+
   const tsCode = fs.readFileSync(fullPath, "utf-8");
   const transpiled = ts.transpileModule(tsCode, {
     compilerOptions: {
@@ -16,7 +20,10 @@ function loadModule(relPath) {
     },
   }).outputText;
 
+  const dir = path.dirname(fullPath);
   const m = { exports: {} };
+  moduleCache.set(fullPath, m);
+
   const customRequire = (id) => {
     if (id === "zustand") {
       // Minimal zustand create implementation for tests
@@ -45,7 +52,26 @@ function loadModule(relPath) {
         },
       };
     }
-    // Return empty mock for convex dataModel
+    // Return empty mock for convex generated types/dataModel
+    if (id.includes("convex")) {
+      return {};
+    }
+    // Resolve relative local modules (e.g. the three-way merge utility)
+    if (id.startsWith(".")) {
+      const base = path.resolve(dir, id);
+      const candidates = [
+        base,
+        `${base}.ts`,
+        `${base}.tsx`,
+        path.join(base, "index.ts"),
+        path.join(base, "index.tsx"),
+      ];
+      for (const candidate of candidates) {
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+          return loadModule(path.relative(process.cwd(), candidate), moduleCache);
+        }
+      }
+    }
     return {};
   };
 
@@ -530,5 +556,202 @@ describe("Issue #108 - Recursive Folder Deletion & Descendant Editor Tabs Cleanu
 
     assert.equal(closedTabs.length, 0);
     assert.equal(store.getTabState(projectId).openTabs.includes("existing_file"), true);
+  });
+});
+
+describe("Issue #264 - Three-Way Merge for Remote File Conflicts", () => {
+  const projectId = "proj_1";
+  const file1 = "file_1";
+
+  beforeEach(() => {
+    useEditorStore.setState({ tabs: new Map() });
+  });
+
+  test("1. Non-overlapping local and remote edits are combined without losing either change", () => {
+    const store = useEditorStore.getState();
+    const base = ["alpha", "beta", "gamma", "delta"].join("\n");
+    const local = ["ALPHA", "beta", "gamma", "delta"].join("\n");
+    const remote = ["alpha", "beta", "gamma", "DELTA"].join("\n");
+
+    store.openFile(projectId, file1, { pinned: true, initialContent: base, updatedAt: 100 });
+    store.updateBuffer(projectId, file1, local);
+
+    const result = store.handleRemoteUpdate(projectId, file1, remote, 200);
+    assert.equal(result.action, "conflict");
+
+    const tabData = store.getTabData(projectId, file1);
+    // Local buffer is never silently overwritten
+    assert.equal(tabData?.buffer, local);
+    assert.equal(tabData?.hasConflict, true);
+    // Merge is clean (no overlaps) and contains both changes
+    assert.equal(tabData?.mergeConflictCount, 0);
+    assert.equal(tabData?.mergedContent, ["ALPHA", "beta", "gamma", "DELTA"].join("\n"));
+  });
+
+  test("2. Overlapping edits are presented with explicit conflict markers", () => {
+    const store = useEditorStore.getState();
+    const base = ["one", "two", "three"].join("\n");
+    const local = ["one", "LOCAL", "three"].join("\n");
+    const remote = ["one", "REMOTE", "three"].join("\n");
+
+    store.openFile(projectId, file1, { pinned: true, initialContent: base, updatedAt: 100 });
+    store.updateBuffer(projectId, file1, local);
+    store.handleRemoteUpdate(projectId, file1, remote, 200);
+
+    const tabData = store.getTabData(projectId, file1);
+    assert.equal(tabData?.hasConflict, true);
+    assert.equal(tabData?.mergeConflictCount, 1);
+    assert.ok(tabData?.mergedContent.includes("<<<<<<< Local"));
+    assert.ok(tabData?.mergedContent.includes("LOCAL"));
+    assert.ok(tabData?.mergedContent.includes("======="));
+    assert.ok(tabData?.mergedContent.includes("REMOTE"));
+    assert.ok(tabData?.mergedContent.includes(">>>>>>> Remote"));
+    // Local buffer remains untouched until the user resolves
+    assert.equal(tabData?.buffer, local);
+  });
+
+  test("3. resolveConflictMerge applies the merged content and preserves the dirty/save lifecycle", () => {
+    const store = useEditorStore.getState();
+    const base = "alpha\nbeta\ngamma\ndelta";
+    const local = "ALPHA\nbeta\ngamma\ndelta";
+    const remote = "alpha\nbeta\ngamma\nDELTA";
+
+    store.openFile(projectId, file1, { pinned: true, initialContent: base, updatedAt: 100 });
+    store.updateBuffer(projectId, file1, local);
+    store.handleRemoteUpdate(projectId, file1, remote, 200);
+
+    store.resolveConflictMerge(projectId, file1);
+    const tabData = store.getTabData(projectId, file1);
+    assert.equal(tabData?.buffer, "ALPHA\nbeta\ngamma\nDELTA");
+    assert.equal(tabData?.hasConflict, false);
+    assert.equal(tabData?.mergedContent, null);
+    assert.equal(tabData?.mergeConflictCount, 0);
+    // Merged content differs from the saved baseline, so it is still dirty and saveable
+    assert.equal(tabData?.isDirty, true);
+  });
+
+  test("4. Repeated remote updates recompute the merge against the saved base without silent overwrite", () => {
+    const store = useEditorStore.getState();
+    const base = "a\nb\nc";
+    const local = "A\nb\nc";
+
+    store.openFile(projectId, file1, { pinned: true, initialContent: base, updatedAt: 100 });
+    store.updateBuffer(projectId, file1, local);
+
+    // First remote update edits line 3
+    store.handleRemoteUpdate(projectId, file1, "a\nb\nC", 200);
+    assert.ok(store.getTabData(projectId, file1)?.mergedContent.includes("A"));
+    assert.ok(store.getTabData(projectId, file1)?.mergedContent.includes("C"));
+
+    // Second (newer) remote update edits line 3 again
+    store.handleRemoteUpdate(projectId, file1, "a\nb\nCC", 300);
+    const tabData = store.getTabData(projectId, file1);
+    assert.equal(tabData?.hasConflict, true);
+    assert.ok(tabData?.mergedContent.includes("A"));
+    assert.ok(tabData?.mergedContent.includes("CC"));
+    assert.ok(!tabData?.mergedContent.includes("\nC\n"));
+    // Local buffer still preserved
+    assert.equal(tabData?.buffer, local);
+  });
+
+  test("5. Save failure during resolution preserves the resolved buffer and dirty state", () => {
+    const store = useEditorStore.getState();
+    const base = "alpha\nbeta\ngamma\ndelta";
+    const local = "ALPHA\nbeta\ngamma\ndelta";
+    const remote = "alpha\nbeta\ngamma\nDELTA";
+    const merged = "ALPHA\nbeta\ngamma\nDELTA";
+
+    store.openFile(projectId, file1, { pinned: true, initialContent: base, updatedAt: 100 });
+    store.updateBuffer(projectId, file1, local);
+    store.handleRemoteUpdate(projectId, file1, remote, 200);
+    store.resolveConflictMerge(projectId, file1);
+
+    const contentBeingSaved = store.markSavingStart(projectId, file1);
+    assert.equal(contentBeingSaved, merged);
+    store.markSavingError(projectId, file1, "network down");
+
+    const tabData = store.getTabData(projectId, file1);
+    assert.equal(tabData?.buffer, merged);
+    assert.equal(tabData?.isDirty, true);
+    assert.equal(tabData?.isSaving, false);
+    assert.equal(tabData?.saveError, "network down");
+  });
+
+  test("6. A remote conflict arriving during an in-flight save is not silently overwritten", () => {
+    const store = useEditorStore.getState();
+    store.openFile(projectId, file1, { pinned: true, initialContent: "base", updatedAt: 100 });
+    store.updateBuffer(projectId, file1, "local edits");
+
+    // Save starts for the local edits...
+    const contentBeingSaved = store.markSavingStart(projectId, file1);
+    assert.equal(contentBeingSaved, "local edits");
+
+    // ...a remote update arrives while the save is still in flight.
+    store.handleRemoteUpdate(projectId, file1, "remote edits", 200);
+    assert.equal(store.getTabData(projectId, file1)?.hasConflict, true);
+
+    // Save completes for the stale content: the newer remote revision must be preserved.
+    store.markSavingSuccess(projectId, file1, contentBeingSaved, 250);
+    const tabData = store.getTabData(projectId, file1);
+    assert.equal(tabData?.hasConflict, true);
+    assert.equal(tabData?.remoteContent, "remote edits");
+  });
+
+  test("7. resolveConflictMerge preserves the conflict state and remote revision while overlaps remain", () => {
+    const store = useEditorStore.getState();
+    const base = ["one", "two", "three"].join("\n");
+    const local = ["one", "LOCAL", "three"].join("\n");
+    const remote = ["one", "REMOTE", "three"].join("\n");
+
+    store.openFile(projectId, file1, { pinned: true, initialContent: base, updatedAt: 100 });
+    store.updateBuffer(projectId, file1, local);
+    store.handleRemoteUpdate(projectId, file1, remote, 200);
+
+    // Applying the merge surfaces the markers but cannot auto-resolve, so it
+    // must not report success (which would trigger a save).
+    assert.equal(store.resolveConflictMerge(projectId, file1), false);
+
+    const tabData = store.getTabData(projectId, file1);
+    // The banner and remote revision must survive so the user can still reconcile.
+    assert.equal(tabData?.hasConflict, true);
+    assert.equal(tabData?.remoteContent, remote);
+    assert.equal(tabData?.remoteUpdatedAt, 200);
+    assert.equal(tabData?.mergeConflictCount, 1);
+    // The markers are surfaced in the buffer for the user to resolve.
+    assert.ok(tabData?.buffer.includes("<<<<<<< Local"));
+    assert.ok(tabData?.buffer.includes("======="));
+    assert.ok(tabData?.buffer.includes(">>>>>>> Remote"));
+  });
+
+  test("8. The conflict clears only after the markers are removed and the resolved content is saved", () => {
+    const store = useEditorStore.getState();
+    const base = ["one", "two", "three"].join("\n");
+    const local = ["one", "LOCAL", "three"].join("\n");
+    const remote = ["one", "REMOTE", "three"].join("\n");
+    const resolved = ["one", "RESOLVED", "three"].join("\n");
+
+    store.openFile(projectId, file1, { pinned: true, initialContent: base, updatedAt: 100 });
+    store.updateBuffer(projectId, file1, local);
+    store.handleRemoteUpdate(projectId, file1, remote, 200);
+    store.resolveConflictMerge(projectId, file1);
+
+    // Still unresolved immediately after applying the conflicting merge.
+    assert.equal(store.getTabData(projectId, file1)?.hasConflict, true);
+
+    // The user edits the buffer to remove the markers; the banner stays until a save.
+    store.updateBuffer(projectId, file1, resolved);
+    assert.equal(store.getTabData(projectId, file1)?.hasConflict, true);
+
+    // The resolved, marker-free content is persisted.
+    const contentBeingSaved = store.markSavingStart(projectId, file1);
+    assert.equal(contentBeingSaved, resolved);
+    store.markSavingSuccess(projectId, file1, contentBeingSaved, 300);
+
+    const tabData = store.getTabData(projectId, file1);
+    assert.equal(tabData?.hasConflict, false);
+    assert.equal(tabData?.remoteContent, null);
+    assert.equal(tabData?.mergedContent, null);
+    assert.equal(tabData?.mergeConflictCount, 0);
+    assert.equal(tabData?.buffer, resolved);
   });
 });

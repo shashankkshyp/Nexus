@@ -91,6 +91,10 @@ export default defineSchema({
         envVariables: v.optional(v.record(v.string(), v.string())),
       }),
     ),
+    deletionState: v.optional(
+      v.union(v.literal("deleting"), v.literal("failed")),
+    ),
+    deletionError: v.optional(v.string()),
   }).index("by_owner", ["ownerId"]),
 
   files: defineTable({
@@ -104,7 +108,8 @@ export default defineSchema({
   })
     .index("by_project", ["projectId"])
     .index("by_parent", ["parentId"])
-    .index("by_project_parent", ["projectId", "parentId"]),
+    .index("by_project_parent", ["projectId", "parentId"])
+    .index("by_storage", ["storageId"]),
 
   conversations: defineTable({
     projectId: v.id("projects"),

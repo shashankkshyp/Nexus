@@ -120,6 +120,7 @@ vi.mock("ky", () => ({
 import { getFunctionName } from "convex/server";
 import {
   evaluateExportProgressUpdate,
+  evaluateExportStart,
   evaluateExportStatusTransition,
 } from "@/../convex/system";
 import {
@@ -231,17 +232,9 @@ describe("Issue #283 - Idempotent & Transactional GitHub Export State", () => {
 
       if (fnName === "system:startExportRun") {
         const exportRunId = args.exportRunId as string;
-        if (project.exportRunId === exportRunId) {
-          if (project.exportStatus === "completed") {
-            return { started: false, reason: "already_completed" };
-          }
-          if (project.exportStatus === "cancelled") {
-            return { started: false, reason: "cancelled" };
-          }
-          if (project.exportStatus === "failed") {
-            return { started: false, reason: "already_failed" };
-          }
-          return { started: false, reason: "duplicate_run", exportRunId };
+        const startGuard = evaluateExportStart(project, exportRunId);
+        if (!startGuard.allowed) {
+          return { started: false, reason: startGuard.reason };
         }
         const mode = (args.mode as "create" | "sync" | undefined) ?? "create";
         const now = Date.now();
