@@ -1,6 +1,66 @@
-import { mutation, query } from "./_generated/server";
+import { internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
+import { internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { verifyAuth } from "./auth";
+
+// Tool events can far outnumber the other rows of a project, so they are
+// deleted in batches that stay well inside Convex's transaction limits.
+export const EXECUTION_EVENT_BATCH_SIZE = 500;
+
+/**
+ * Deletes up to one batch of execution events for a project: those that record
+ * its id, then any that are only tied to one of its conversations.
+ * Returns true when the batch filled up, so more events may remain.
+ */
+async function deleteExecutionEventBatch(
+  ctx: MutationCtx,
+  projectId: Id<"projects">,
+  conversationIds: Id<"conversations">[],
+) {
+  let remaining = EXECUTION_EVENT_BATCH_SIZE;
+
+  const projectEvents = await ctx.db
+    .query("executionEvents")
+    .withIndex("by_project", (q) => q.eq("projectId", projectId))
+    .take(remaining);
+
+  for (const event of projectEvents) {
+    await ctx.db.delete("executionEvents", event._id);
+  }
+  remaining -= projectEvents.length;
+
+  for (const conversationId of conversationIds) {
+    if (remaining === 0) break;
+
+    const events = await ctx.db
+      .query("executionEvents")
+      .withIndex("by_conversation", (q) => q.eq("conversationId", conversationId))
+      .take(remaining);
+
+    for (const event of events) {
+      await ctx.db.delete("executionEvents", event._id);
+    }
+    remaining -= events.length;
+  }
+
+  return remaining === 0;
+}
+
+/** Finishes the cleanup that did not fit into the deleteProject transaction. */
+export const purgeExecutionEvents = internalMutation({
+  args: {
+    projectId: v.id("projects"),
+    conversationIds: v.array(v.id("conversations")),
+  },
+  handler: async (ctx, args) => {
+    const hasMore = await deleteExecutionEventBatch(ctx, args.projectId, args.conversationIds);
+
+    if (hasMore) {
+      await ctx.scheduler.runAfter(0, internal.projects.purgeExecutionEvents, args);
+    }
+  },
+});
 
 export const updateSettings = mutation({
   args: {
@@ -158,7 +218,19 @@ export const deleteProject = mutation({
       await ctx.db.delete("conversations", conversation._id);
     }
 
-    // 3. Delete all files for this project and their associated Convex storage
+    // 3. Delete execution and tool telemetry. Whatever does not fit in this
+    // transaction is purged by a scheduled job, which Convex only enqueues if
+    // the deletion commits.
+    const conversationIds = conversations.map((conversation) => conversation._id);
+
+    if (await deleteExecutionEventBatch(ctx, args.id, conversationIds)) {
+      await ctx.scheduler.runAfter(0, internal.projects.purgeExecutionEvents, {
+        projectId: args.id,
+        conversationIds,
+      });
+    }
+
+    // 4. Delete all files for this project and their associated Convex storage
     const files = await ctx.db
       .query("files")
       .withIndex("by_project", (q) => q.eq("projectId", args.id))
@@ -191,7 +263,7 @@ export const deleteProject = mutation({
       await ctx.db.delete("files", file._id);
     }
 
-    // 4. Delete the project record
+    // 5. Delete the project record
     await ctx.db.delete("projects", args.id);
 
     return { success: true };

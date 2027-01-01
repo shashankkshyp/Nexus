@@ -64,10 +64,26 @@ export async function POST(request: Request) {
     );
   }
 
+  const exportRunId = crypto.randomUUID();
+
+  const startResult = await convex.mutation(api.system.startExportRun, {
+    internalKey,
+    projectId: projectId as Id<"projects">,
+    exportRunId,
+  });
+
+  if (!startResult.started) {
+    return NextResponse.json(
+      { error: "Unable to start export run", reason: startResult.reason },
+      { status: 409 }
+    );
+  }
+
   const event = await inngest.send({
     name: "github/export.repo",
     data: {
       projectId,
+      exportRunId,
       repoName,
       visibility,
       description,
@@ -78,7 +94,8 @@ export async function POST(request: Request) {
 
   return NextResponse.json({ 
     success: true, 
-    projectId, 
+    projectId,
+    exportRunId,
     eventId: event.ids[0]
   });
 };

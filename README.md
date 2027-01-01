@@ -331,4 +331,5 @@ For faster iteration, individual checks remain available: `npm test`, `npm run t
 - [WebContainer Browser Compatibility & Deployment Guide](docs/architecture.md#9-webcontainer-browser-compatibility-and-deployment-guide) — Cross-origin isolation, deployment headers, and the upstream browser-support status.
 - [Convex Data Model and Mutation Lifecycle](docs/architecture.md#8-convex-data-model-and-mutation-lifecycle) — Convex schema, table reference, ownership authorization, indexes, and cascade deletion rules.
 - [API Route Reference](docs/architecture.md#7-api-route-reference) — Next.js App Router request and response contracts, authentication requirements, and error statuses.
+- [Keyboard Shortcuts](docs/keyboard-shortcuts.md): All shortcuts for Windows, Linux, and macOS, grouped by surface.
 - [Code of Conduct](CODE_OF_CONDUCT.md)

@@ -11,11 +11,46 @@ import { mapWithConcurrency, withExponentialBackoff } from "./utils";
 
 interface ExportToGithubEvent {
   projectId: Id<"projects">;
+  exportRunId?: string;
   repoName: string;
   visibility: "public" | "private";
   description?: string;
   githubToken: string;
 }
+
+type ActiveRunCheck =
+  | { active: true }
+  | {
+      active: false;
+      reason:
+        | "project_not_found"
+        | "stale_run"
+        | "cancelled"
+        | "already_completed"
+        | "already_failed";
+    };
+
+export const checkExportRunActive = (
+  project: { exportRunId?: string; exportStatus?: string } | null | undefined,
+  exportRunId: string,
+): ActiveRunCheck => {
+  if (!project) {
+    return { active: false, reason: "project_not_found" };
+  }
+  if (!project.exportRunId || project.exportRunId !== exportRunId) {
+    return { active: false, reason: "stale_run" };
+  }
+  if (project.exportStatus === "cancelled") {
+    return { active: false, reason: "cancelled" };
+  }
+  if (project.exportStatus === "completed") {
+    return { active: false, reason: "already_completed" };
+  }
+  if (project.exportStatus === "failed") {
+    return { active: false, reason: "already_failed" };
+  }
+  return { active: true };
+};
 
 type FileWithUrl = Doc<"files"> & {
   storageUrl: string | null;
@@ -50,28 +85,34 @@ export const exportToGithub = inngest.createFunction(
     cancelOn: [
       {
         event: "github/export.cancel",
-        if: "event.data.projectId == async.data.projectId",
+        if: "event.data.projectId == async.data.projectId && (async.data.exportRunId == null || event.data.exportRunId == async.data.exportRunId)",
       },
     ],
     onFailure: async ({ event, step }) => {
       const internalKey = process.env.NEXUS_CONVEX_INTERNAL_KEY;
       if (!internalKey) return;
 
-      const { projectId } = event.data.event.data as ExportToGithubEvent;
+      const { projectId, exportRunId } = event.data.event
+        .data as ExportToGithubEvent;
       const errorMsg = event.data.error?.message || "Export failed";
 
       await step.run("set-failed-status", async () => {
         await convex.mutation(api.system.updateExportStatus, {
           internalKey,
           projectId,
+          ...(exportRunId ? { exportRunId } : {}),
           status: "failed",
         });
 
         await convex.mutation(api.system.updateExportProgress, {
           internalKey,
           projectId,
+          ...(exportRunId ? { exportRunId } : {}),
           progress: {
+            ...(exportRunId ? { exportRunId } : {}),
             status: "failed",
+            phase: "failed",
+            retryable: true,
             totalFiles: 0,
             processedFiles: 0,
             successfulFiles: 0,
@@ -89,8 +130,14 @@ export const exportToGithub = inngest.createFunction(
     event: "github/export.repo",
   },
   async ({ event, step }) => {
-    const { projectId, repoName, visibility, description, githubToken } =
-      event.data as ExportToGithubEvent;
+    const {
+      projectId,
+      exportRunId: eventRunId,
+      repoName,
+      visibility,
+      description,
+      githubToken,
+    } = event.data as ExportToGithubEvent;
 
     const internalKey = process.env.NEXUS_CONVEX_INTERNAL_KEY;
     if (!internalKey) {
@@ -99,11 +146,40 @@ export const exportToGithub = inngest.createFunction(
       );
     }
 
-    // Set status to exporting
+    const exportRunId = eventRunId;
+    if (!exportRunId) {
+      throw new NonRetriableError("Missing exportRunId for export workflow");
+    }
+
+    const verifyActiveRun = async (stepName: string): Promise<ActiveRunCheck> => {
+      return await step.run(stepName, async () => {
+        const project = await convex.query(api.system.getProjectById, {
+          internalKey,
+          projectId,
+        });
+        return checkExportRunActive(project, exportRunId);
+      });
+    };
+
+    const skippedResult = (reason: string) => ({
+      success: false,
+      skipped: true,
+      reason,
+      exportRunId,
+    });
+
+    // Guard before starting: reject duplicate/stale/cancelled/reset deliveries harmlessly
+    const initialCheck = await verifyActiveRun("verify-run-active-start");
+    if (!initialCheck.active) {
+      return skippedResult(initialCheck.reason);
+    }
+
+    // Set status to exporting (guarded by exportRunId)
     await step.run("set-exporting-status", async () => {
       await convex.mutation(api.system.updateExportStatus, {
         internalKey,
         projectId,
+        exportRunId,
         status: "exporting",
       });
     });
@@ -116,6 +192,13 @@ export const exportToGithub = inngest.createFunction(
         return await octokit.rest.users.getAuthenticated();
       });
     });
+
+    const beforeCreateRepoCheck = await verifyActiveRun(
+      "verify-run-active-before-create-repo",
+    );
+    if (!beforeCreateRepoCheck.active) {
+      return skippedResult(beforeCreateRepoCheck.reason);
+    }
 
     // Create the new repository with auto_init to have an initial commit
     const { data: repo } = await step.run("create-repo", async () => {
@@ -131,6 +214,13 @@ export const exportToGithub = inngest.createFunction(
 
     // Wait for GitHub to initialize the repo (auto_init is async on GitHub's side)
     await step.sleep("wait-for-repo-init", "3s");
+
+    const afterSleepCheck = await verifyActiveRun(
+      "verify-run-active-after-repo-init",
+    );
+    if (!afterSleepCheck.active) {
+      return skippedResult(afterSleepCheck.reason);
+    }
 
     const defaultBranch = resolveDefaultBranch(repo.default_branch);
     const branchRef = getBranchRef(defaultBranch);
@@ -227,8 +317,11 @@ export const exportToGithub = inngest.createFunction(
       await convex.mutation(api.system.updateExportProgress, {
         internalKey,
         projectId,
+        exportRunId,
         progress: {
+          exportRunId,
           status: "running",
+          phase: "creating_blobs",
           totalFiles,
           processedFiles: 0,
           successfulFiles: 0,
@@ -259,6 +352,13 @@ export const exportToGithub = inngest.createFunction(
       const batchEntries = fileEntries.slice(start, end);
 
       if (batchEntries.length === 0) continue;
+
+      const batchCheck = await verifyActiveRun(
+        `verify-run-active-before-batch-${batchIndex + 1}-of-${totalBatches}`,
+      );
+      if (!batchCheck.active) {
+        return skippedResult(batchCheck.reason);
+      }
 
       const batchResult = await step.run(
         `create-blobs-batch-${batchIndex + 1}-of-${totalBatches}`,
@@ -345,15 +445,18 @@ export const exportToGithub = inngest.createFunction(
       overallFailed += batchResult.failed;
       overallSkipped += batchResult.skipped;
 
-      // Update progress in Convex after each batch
+      // Update progress in Convex after each batch (guarded by exportRunId)
       await step.run(
         `update-export-progress-batch-${batchIndex + 1}-of-${totalBatches}`,
         async () => {
           await convex.mutation(api.system.updateExportProgress, {
             internalKey,
             projectId,
+            exportRunId,
             progress: {
+              exportRunId,
               status: "running",
+              phase: "creating_blobs",
               totalFiles,
               processedFiles: overallProcessed,
               successfulFiles: overallSuccessful,
@@ -369,19 +472,24 @@ export const exportToGithub = inngest.createFunction(
 
     // Guard: Never create an incomplete commit if blob creation encountered failures
     if (overallFailed > 0 || allTreeItems.length === 0) {
-      const errorMsg = `Export aborted: ${overallFailed} of ${totalFiles} file blobs failed to create.`;
+      const errorMsg = `Export aborted: ${overallFailed} of ${totalFiles} file blobs failed to create. Retry to start a new export attempt.`;
       await step.run("set-partial-failure-status", async () => {
         await convex.mutation(api.system.updateExportStatus, {
           internalKey,
           projectId,
+          exportRunId,
           status: "failed",
         });
 
         await convex.mutation(api.system.updateExportProgress, {
           internalKey,
           projectId,
+          exportRunId,
           progress: {
+            exportRunId,
             status: "failed",
+            phase: "creating_blobs",
+            retryable: true,
             totalFiles,
             processedFiles: overallProcessed,
             successfulFiles: overallSuccessful,
@@ -397,16 +505,86 @@ export const exportToGithub = inngest.createFunction(
       throw new NonRetriableError(errorMsg);
     }
 
-    // Create the git tree
-    const { data: tree } = await step.run("create-tree", async () => {
-      return await withExponentialBackoff(async () => {
-        return await octokit.rest.git.createTree({
-          owner: user.login,
-          repo: repoName,
-          tree: allTreeItems,
+    const beforeTreeCheck = await verifyActiveRun(
+      "verify-run-active-before-create-tree",
+    );
+    if (!beforeTreeCheck.active) {
+      return skippedResult(beforeTreeCheck.reason);
+    }
+
+    // Create the git tree (checkpoint phase & SHA on success, actionable failure on error)
+    let treeSha: string;
+    try {
+      const { data: tree } = await step.run("create-tree", async () => {
+        return await withExponentialBackoff(async () => {
+          return await octokit.rest.git.createTree({
+            owner: user.login,
+            repo: repoName,
+            tree: allTreeItems,
+          });
         });
       });
+      treeSha = tree.sha;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "Unknown error";
+      const errorMsg = `Export failed while creating Git tree (${reason}). All ${allTreeItems.length} file blobs were prepared; retry to start a new export attempt.`;
+      await step.run("set-tree-failure-status", async () => {
+        await convex.mutation(api.system.updateExportStatus, {
+          internalKey,
+          projectId,
+          exportRunId,
+          status: "failed",
+        });
+        await convex.mutation(api.system.updateExportProgress, {
+          internalKey,
+          projectId,
+          exportRunId,
+          progress: {
+            exportRunId,
+            status: "failed",
+            phase: "creating_tree",
+            retryable: true,
+            totalFiles,
+            processedFiles: overallProcessed,
+            successfulFiles: overallSuccessful,
+            failedFiles: overallFailed,
+            skippedFiles: overallSkipped,
+            currentBatch: totalBatches,
+            totalBatches,
+            errorMessage: errorMsg,
+          },
+        });
+      });
+      throw new NonRetriableError(errorMsg);
+    }
+
+    await step.run("record-tree-checkpoint", async () => {
+      await convex.mutation(api.system.updateExportProgress, {
+        internalKey,
+        projectId,
+        exportRunId,
+        progress: {
+          exportRunId,
+          status: "running",
+          phase: "creating_commit",
+          treeSha,
+          totalFiles,
+          processedFiles: overallProcessed,
+          successfulFiles: overallSuccessful,
+          failedFiles: overallFailed,
+          skippedFiles: overallSkipped,
+          currentBatch: totalBatches,
+          totalBatches,
+        },
+      });
     });
+
+    const beforeCommitCheck = await verifyActiveRun(
+      "verify-run-active-before-create-commit",
+    );
+    if (!beforeCommitCheck.active) {
+      return skippedResult(beforeCommitCheck.reason);
+    }
 
     // Create the commit with the initial commit as parent
     const { data: commit } = await step.run("create-commit", async () => {
@@ -415,11 +593,40 @@ export const exportToGithub = inngest.createFunction(
           owner: user.login,
           repo: repoName,
           message: "Initial commit from Nexus",
-          tree: tree.sha,
+          tree: treeSha,
           parents: [initialCommitSha],
         });
       });
     });
+
+    await step.run("record-commit-checkpoint", async () => {
+      await convex.mutation(api.system.updateExportProgress, {
+        internalKey,
+        projectId,
+        exportRunId,
+        progress: {
+          exportRunId,
+          status: "running",
+          phase: "updating_ref",
+          treeSha,
+          commitSha: commit.sha,
+          totalFiles,
+          processedFiles: overallProcessed,
+          successfulFiles: overallSuccessful,
+          failedFiles: overallFailed,
+          skippedFiles: overallSkipped,
+          currentBatch: totalBatches,
+          totalBatches,
+        },
+      });
+    });
+
+    const beforeRefCheck = await verifyActiveRun(
+      "verify-run-active-before-update-ref",
+    );
+    if (!beforeRefCheck.active) {
+      return skippedResult(beforeRefCheck.reason);
+    }
 
     // Update the default branch reference to point to our new commit
     await step.run("update-branch-ref", async () => {
@@ -434,11 +641,19 @@ export const exportToGithub = inngest.createFunction(
       });
     });
 
-    // Set status to completed with repo URL
+    const beforeCompleteCheck = await verifyActiveRun(
+      "verify-run-active-before-complete",
+    );
+    if (!beforeCompleteCheck.active) {
+      return skippedResult(beforeCompleteCheck.reason);
+    }
+
+    // Set status to completed with repo URL (guarded by exportRunId)
     await step.run("set-completed-status", async () => {
       await convex.mutation(api.system.updateExportStatus, {
         internalKey,
         projectId,
+        exportRunId,
         status: "completed",
         repoUrl: repo.html_url,
       });
@@ -446,8 +661,14 @@ export const exportToGithub = inngest.createFunction(
       await convex.mutation(api.system.updateExportProgress, {
         internalKey,
         projectId,
+        exportRunId,
         progress: {
+          exportRunId,
           status: "completed",
+          phase: "completed",
+          treeSha,
+          commitSha: commit.sha,
+          retryable: false,
           totalFiles,
           processedFiles: overallProcessed,
           successfulFiles: overallSuccessful,
@@ -461,6 +682,7 @@ export const exportToGithub = inngest.createFunction(
 
     return {
       success: true,
+      exportRunId,
       repoUrl: repo.html_url,
       filesExported: allTreeItems.length,
     };

@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 
 import { inngest } from "@/inngest/client";
+import { enforceAiRateLimit } from "@/lib/ai-rate-limit";
 import { convex } from "@/lib/convex-client";
 
 import { api } from "../../../../convex/_generated/api";
@@ -74,10 +75,14 @@ export async function POST(request: Request) {
     );
   }
 
+  const limited = await enforceAiRateLimit(userId, "chat");
+  if (limited) return limited;
+
   const executionId = `exec-${crypto.randomUUID()}`;
 
   const { assistantMessageId, cancelledMessages } = await convex.mutation(
     api.system.sendMessageWithReplacement,
+
     {
       internalKey,
       conversationId: conversationId as Id<"conversations">,

@@ -2,6 +2,7 @@ import { v } from "convex/values";
 
 import { mutation, query } from "./_generated/server";
 import { verifyAuth } from "./auth";
+import { getFileNameError } from "./fileNames";
 import { Doc, Id } from "./_generated/dataModel";
 
 export const getFiles = query({
@@ -124,6 +125,10 @@ export const createFile = mutation({
     if (project.ownerId !== identity.subject)
       throw new Error("Unauthorized to access this project");
 
+    const nameError = getFileNameError(args.name);
+
+    if (nameError) throw new Error(nameError);
+
     const files = await ctx.db
       .query("files")
       .withIndex("by_project_parent", (q) =>
@@ -169,6 +174,10 @@ export const createFolder = mutation({
 
     if (project.ownerId !== identity.subject)
       throw new Error("Unauthorized to access this project");
+
+    const nameError = getFileNameError(args.name);
+
+    if (nameError) throw new Error(nameError);
 
     const files = await ctx.db
       .query("files")
@@ -217,6 +226,10 @@ export const renameFile = mutation({
 
     if (project.ownerId !== identity.subject)
       throw new Error("Unauthorized to access this project");
+
+    const nameError = getFileNameError(args.newName);
+
+    if (nameError) throw new Error(nameError);
 
     const siblings = await ctx.db
       .query("files")
