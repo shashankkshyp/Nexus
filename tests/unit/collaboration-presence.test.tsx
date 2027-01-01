@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import fs from "node:fs";
 import path from "node:path";
+import { createRequire } from "node:module";
 import React from "react";
 import ts from "typescript";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +15,8 @@ import {
   setRemoteCursorsEffect,
 } from "@/features/editor/extensions/remote-cursors";
 import type { Id } from "@/../convex/_generated/dataModel";
+
+const cjsRequire = createRequire(import.meta.url);
 
 interface PresenceRecord {
   _id: string;
@@ -169,7 +172,7 @@ describe("Convex presence backend (Issue #315)", () => {
           },
         };
       }
-      return require(id);
+      return cjsRequire(id);
     };
 
     const m = { exports: {} as typeof presenceModule };
