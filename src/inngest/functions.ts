@@ -2,6 +2,7 @@ import { generateText } from "ai";
 import { inngest } from "./client";
 import { openai } from "@ai-sdk/openai";
 import { firecrawl } from "@/lib/firecrawl";
+import { assertSafePublicUrl } from "@/lib/url-safety";
 
 const URL_REGEX = /https?:\/\/[^\s]+/g;
 
@@ -18,10 +19,16 @@ export const demoGenerate = inngest.createFunction(
     const scrapedContent = await step.run("scrape-urls", async () => {
       const results = await Promise.all(
         urls.map(async (url) => {
-          const result = await firecrawl.scrape(url, {
-            formats: ["markdown"],
-          });
-          return result.markdown ?? null;
+          try {
+            await assertSafePublicUrl(url);
+
+            const result = await firecrawl.scrape(url, {
+              formats: ["markdown"],
+            });
+            return result.markdown ?? null;
+          } catch {
+            return null;
+          }
         }),
       );
       return results.filter(Boolean).join("\n\n");

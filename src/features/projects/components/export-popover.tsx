@@ -124,6 +124,10 @@ export const ExportPopover = ({ projectId }: ExportPopoverProps) => {
             setOpen(false);
             return;
           }
+          if (error.response.status === 409 && body?.error) {
+            toast.error(body.error);
+            return;
+          }
         }
         toast.error("Unable to export repository");
       }
@@ -584,14 +588,18 @@ export const ExportPopover = ({ projectId }: ExportPopoverProps) => {
   return (
     <>
       <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <div className="flex items-center gap-1.5 h-full px-3 cursor-pointer text-muted-foreground border-l hover:bg-accent/30">
-          {getStatusIcon()}
-          <span className="text-sm">Export</span>
-        </div>
-      </PopoverTrigger>
-      <PopoverContent className="w-80" align="start">
-        {renderContent()}
+        <PopoverTrigger asChild>
+          <Button
+            type="button"
+            variant="highlight"
+            className="h-full cursor-pointer gap-1.5 rounded-none border-l px-3 py-0 font-normal text-muted-foreground hover:bg-accent/30 focus-visible:ring-ring focus-visible:ring-inset"
+          >
+            {getStatusIcon()}
+            <span>Export</span>
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent className="w-80" align="start">
+          {renderContent()}
         </PopoverContent>
       </Popover>
       <AlertDialog open={cancelConfirmationOpen} onOpenChange={(nextOpen) => {

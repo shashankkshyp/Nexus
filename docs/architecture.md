@@ -18,6 +18,7 @@ Nexus is structured into distinct, decoupled execution layers:
    - Cloud-native real-time database maintaining projects, hierarchical files, conversation messages, and execution traces.
    - Enforces user identity using Clerk JWT tokens on client-initiated queries/mutations.
    - Exposes internal system mutations for privileged server-to-server operations guarded by `NEXUS_CONVEX_INTERNAL_KEY`.
+   - Uses a resumable, batched migration and backfill framework in [`convex/migrations.ts`](../convex/migrations.ts) (metadata stored separately in `migrations` and `migrationLogs` tables). See the [Convex Migrations and Backfills Guide](migrations.md) for lifecycle, dry-run, deployment order, and rollback conventions.
 
 3. **Background Job Orchestration (Inngest):**
    - Durable, event-driven workflow engine that executes long-running asynchronous tasks (AI assistant agent iterations, GitHub repository imports, and batched file exports).
@@ -463,7 +464,9 @@ Nexus exposes several Next.js App Router API endpoints under `src/app/api/`. The
   - `401 Unauthorized`: Unauthenticated caller.
   - `403 Forbidden`: User does not own the project.
   - `404 Not Found`: Project does not exist.
-  - `500 Internal Server Error`: Server configuration error.
+  - `409 Conflict`: An export is already running for the project (`reason: "export_in_progress"`).
+  - `500 Internal Server Error`: Server configuration error, or the export job could not be dispatched (the run is marked `"failed"` and can be retried).
+- **Concurrency:** A project has at most one active export run. Convex `api.system.startExportRun` checks and records the run in one transaction. Completed, failed, cancelled, and reset exports can be started again.
 - **Background Side Effects:**
   - Dispatches `github/export.repo` Inngest workflow to batch-upload Git blobs, trees, and commits.
 
@@ -508,8 +511,11 @@ Nexus exposes several Next.js App Router API endpoints under `src/app/api/`. The
 - **Error Responses:**
   - `400 Bad Request`: Missing project ID.
   - `401 Unauthorized`: Unauthenticated caller.
+  - `409 Conflict`: A newer export run started while the reset was being processed (`reason: "stale_run"`).
   - `500 Internal Server Error`: Missing server configuration key.
-- **Background Side Effects:** Calls Convex `api.system.updateExportStatus` to reset state to `undefined`.
+- **Background Side Effects:**
+  - Dispatches `github/export.cancel` to Inngest when an export is still running.
+  - Calls Convex `api.system.updateExportStatus` to reset state to `undefined`.
 
 ---
 
@@ -590,7 +596,7 @@ In Nexus, data persistence and synchronization follow strict boundary principles
 2. **Document IDs as Typed Foreign References:**
    Convex documents utilize auto-generated, strongly typed IDs (`Id<"tableName">`). Relational integrity across tables (e.g., `files.projectId -> projects._id`, `files.parentId -> files._id`, `messages.conversationId -> conversations._id`) is managed and enforced through application logic in Convex mutations and queries.
 3. **Dual Execution Paths (Client vs. System):**
-   - **Public client mutations/queries** (`convex/projects.ts`, `convex/conversations.ts`, `convex/files.ts`) verify end-user identity via Clerk JWTs (`await ctx.auth.getUserIdentity()`).
+   - **Public client mutations/queries** (`convex/projects.ts`, `convex/conversations.ts`, `convex/files.ts`, `convex/checkpoints.ts`) verify end-user identity via Clerk JWTs (`await ctx.auth.getUserIdentity()`).
    - **Internal system mutations/queries** (`convex/system.ts`) facilitate background agent workflows (Inngest workers) and Next.js server actions, secured by `args.internalKey === process.env.NEXUS_CONVEX_INTERNAL_KEY`.
 4. **Source of Truth:**
    The definitive schema definitions reside in [`convex/schema.ts`](../convex/schema.ts), while the concrete authorization and lifecycle semantics are enforced across [`convex/projects.ts`](../convex/projects.ts), [`convex/conversations.ts`](../convex/conversations.ts), [`convex/files.ts`](../convex/files.ts), and [`convex/system.ts`](../convex/system.ts).
@@ -599,7 +605,7 @@ In Nexus, data persistence and synchronization follow strict boundary principles
 
 ### B. Table Reference
 
-The Convex database schema defines 5 document tables: `projects`, `files`, `conversations`, `messages`, and `executionEvents`.
+The Convex database schema defines 7 document tables: `projects`, `files`, `conversations`, `messages`, `executionEvents`, `checkpoints`, and `checkpointFiles`.
 
 #### 1. `projects`
 - **Source:** [`convex/schema.ts`](../convex/schema.ts#L5-L71)
@@ -637,7 +643,8 @@ The Convex database schema defines 5 document tables: `projects`, `files`, `conv
   - `by_project` on `["projectId"]`: Retrieves all files belonging to a project.
   - `by_parent` on `["parentId"]`: Locates immediate child items of a folder.
   - `by_project_parent` on `["projectId", "parentId"]`: Fast retrieval of siblings in a directory within a specific project.
-- **Lifecycle:** Created via client mutations `createFile`/`createFolder` in `files.ts` or system mutations `createFile`/`createFiles`/`createBinaryFile`/`createFolder` in `system.ts`. Updated via `updateFile` and `renameFile`. Deleted recursively via `deleteFile` in `files.ts` or `deleteFile`/`cleanup` in `system.ts` (also deleting any associated `storageId` object from Convex storage).
+  - `by_storage` on `["storageId"]`: Finds the files that still use a stored blob.
+- **Lifecycle:** Created via client mutations `createFile`/`createFolder` in `files.ts` or system mutations `createFile`/`createFiles`/`createBinaryFile`/`createFolder` in `system.ts`. Updated via `updateFile` and `renameFile`. Deleted recursively via `deleteFile` in `files.ts` or `deleteFile`/`cleanup` in `system.ts` (also deleting any associated `storageId` object from Convex storage that no checkpoint needs). Replaced as a whole by `restore` in `checkpoints.ts`.
 
 #### 3. `conversations`
 - **Source:** [`convex/schema.ts`](../convex/schema.ts#L86-L91)
@@ -696,6 +703,32 @@ The Convex database schema defines 5 document tables: `projects`, `files`, `conv
   - `by_tool_execution` on `["toolExecutionId"]`: Idempotency lookup for step retries.
 - **Lifecycle:** Recorded by system mutations `recordExecutionStart`, `recordToolStart`, `recordToolComplete`, `recordToolFail`, and `recordExecutionEnd` in `system.ts`. Queried by client query `getExecutionEvents` in `conversations.ts` or `getExecutionEventsByMessage` in `system.ts`.
 
+#### 6. `checkpoints`
+- **Source:** [`convex/schema.ts`](../convex/schema.ts#L144-L151)
+- **Purpose:** A project tree that its owner saved by hand. The creation time is `_creationTime`.
+- **Important Fields:**
+  - `projectId` (`v.id("projects")`): Reference to the project it was taken from.
+  - `label` (*optional* `v.string()`): Label from the owner, at most 80 characters.
+  - `fileCount`, `folderCount`, `totalBytes` (`v.number()`): Summary for the history dialog, so that the list never reads file contents.
+- **Ownership:** Inherited through `projectId -> projects.ownerId`.
+- **Indexes:**
+  - `by_project` on `["projectId"]`: Lists the checkpoints of a project, newest first.
+- **Lifecycle:** Created via client mutation `create` in `checkpoints.ts` and never changed afterwards. `restore` puts the project back to it and keeps it. Deleted during project deletion.
+
+#### 7. `checkpointFiles`
+- **Source:** [`convex/schema.ts`](../convex/schema.ts#L153-L163)
+- **Purpose:** The files and folders of a checkpoint, one row for each path.
+- **Important Fields:**
+  - `checkpointId` (`v.id("checkpoints")`), `projectId` (`v.id("projects")`): Checkpoint and project the row belongs to.
+  - `path` (`v.string()`): Path from the project root, for example `src/lib/a.ts`.
+  - `type`, `content`, `storageId`: As in `files`. A mutation cannot copy a stored blob, so a binary file and its checkpoints share the `storageId`.
+- **Indexes:**
+  - `by_checkpoint` on `["checkpointId"]`: Reads one checkpoint for a restore.
+  - `by_project` on `["projectId"]`: Deletes the checkpoints of a deleted project.
+  - `by_storage` on `["storageId"]`: Finds the checkpoints that still use a stored blob.
+- **Restore:** One mutation, so it happens completely or not at all. Rows are matched by path and type, and a file that stays keeps its `_id`, because open editor tabs refer to it. It is refused while an import runs or a message is `processing`.
+- **Limit:** A project with more than 4 MB of text or about 4,000 files cannot have checkpoints. A restore has to read the current tree and the checkpoint in one transaction, and Convex limits what a transaction can read.
+
 ---
 
 ### C. Entity Relationship Diagram
@@ -713,6 +746,9 @@ erDiagram
     messages ||--o{ executionEvents : "traces (messageId)"
     conversations ||--o{ executionEvents : "denormalized (conversationId)"
     projects ||--o{ executionEvents : "denormalized (projectId)"
+    projects ||--o{ checkpoints : "history (projectId)"
+    checkpoints ||--o{ checkpointFiles : "saved tree (checkpointId)"
+    checkpointFiles }o--o| "_storage" : "shared binary data (storageId)"
 
     projects {
         Id_projects id PK
@@ -766,6 +802,25 @@ erDiagram
         number startedAt
         number completedAt "optional"
     }
+
+    checkpoints {
+        Id_checkpoints id PK
+        Id_projects projectId FK
+        string label "optional"
+        number fileCount
+        number folderCount
+        number totalBytes
+    }
+
+    checkpointFiles {
+        Id_checkpointFiles id PK
+        Id_checkpoints checkpointId FK
+        Id_projects projectId FK
+        string path
+        string type "file | folder"
+        string content "optional text"
+        Id_storage storageId FK "optional binary"
+    }
 ```
 
 ---
@@ -815,6 +870,7 @@ The schema defines targeted indexes to ensure efficient real-time queries and up
 | `files` | `by_project` | `["projectId"]` | Full file tree retrieval (`files.getFiles`, WebContainer mounting, project export, project deletion cleanup). |
 | `files` | `by_parent` | `["parentId"]` | Traversal of child items in folder structures. |
 | `files` | `by_project_parent` | `["projectId", "parentId"]` | Immediate folder directory listing (`files.getFolderContents`), sibling collision checks for create/rename. |
+| `files` | `by_storage` | `["storageId"]` | Check whether a file still uses a blob before it is deleted (`releaseStorage`). |
 | `conversations` | `by_project` | `["projectId"]` | Listing conversation threads within a project ordered by recency (`conversations.getByProject`). |
 | `messages` | `by_conversation` | `["conversationId"]` | Chronological chat history retrieval (`conversations.getMessages`, `system.getRecentMessages`). |
 | `messages` | `by_project_status` | `["projectId", "status"]` | Project-scoped active assistant message cancellation and replacement (`system.getProcessingMessages`). |
@@ -822,6 +878,10 @@ The schema defines targeted indexes to ensure efficient real-time queries and up
 | `executionEvents` | `by_conversation` | `["conversationId"]` | Conversation-wide real-time execution stream (`conversations.getExecutionEvents`). |
 | `executionEvents` | `by_execution` | `["executionId"]` | Inngest execution lifecycle updates (`system.recordExecutionEnd`). |
 | `executionEvents` | `by_tool_execution`| `["toolExecutionId"]` | Idempotent step retry checks for tool execution events (`system.recordToolStart`). |
+| `checkpoints` | `by_project` | `["projectId"]` | Checkpoint history, newest first (`checkpoints.list`). |
+| `checkpointFiles` | `by_checkpoint` | `["checkpointId"]` | Reading one checkpoint (`checkpoints.restore`). |
+| `checkpointFiles` | `by_project` | `["projectId"]` | Cleanup after a project was deleted (`checkpoints.purge`). |
+| `checkpointFiles` | `by_storage` | `["storageId"]` | Check whether a checkpoint still uses a blob before it is deleted (`releaseStorage`). |
 
 ---
 
@@ -835,11 +895,12 @@ Convex does not provide database-level cascading foreign keys. All cascade delet
 |---|---|---|---|
 | **Project** (`deleteProject`) | `messages` | Queried by `projectId` and by each conversation's `by_conversation` index; deleted before conversation records. | [`convex/projects.ts`](../convex/projects.ts#L130-L159) |
 | **Project** (`deleteProject`) | `conversations` | Queried via `by_project` index; deleted after child messages are deleted. | [`convex/projects.ts`](../convex/projects.ts#L141-L159) |
-| **Project** (`deleteProject`) | `files` | Queried via `by_project` index; deleted document by document. | [`convex/projects.ts`](../convex/projects.ts#L161-L192) |
-| **Project** (`deleteProject`) | Binary Storage (`_storage`) | Deleted via `ctx.storage.delete(file.storageId)` for any binary files before file record deletion. Throws on genuine failure to prevent orphaned storage. | [`convex/projects.ts`](../convex/projects.ts#L168-L190) |
+| **Project** (`deleteProject`) | `files` | Queried via `by_project` index; deleted document by document. | [`convex/projects.ts`](../convex/projects.ts#L163-L172) |
+| **Project** (`deleteProject`) | Binary Storage (`_storage`) | Deleted via `releaseStorage` for any binary files before file record deletion, unless a checkpoint still uses the blob. Throws on genuine failure to prevent orphaned storage. | [`convex/storage.ts`](../convex/storage.ts) |
+| **Project** (`deleteProject`) | `checkpoints`, `checkpointFiles` & storage | Unreachable as soon as the project is gone. Deleted afterwards by the scheduled internal mutation `checkpoints.purge`, which schedules itself again until nothing is left, because all checkpoints together can be too large for one transaction. | [`convex/checkpoints.ts`](../convex/checkpoints.ts) |
 | **Project** (`deleteProject`) | `executionEvents` | **Not explicitly deleted.** Execution events retain historical trace logs unless manually purged. | [`convex/projects.ts`](../convex/projects.ts#L116-L199) |
 | **Folder File** (`deleteFile`) | Nested `files` & folders | Recursive deletion (`deleteRecursive`) queries children via `by_project_parent`, deletes descendants depth-first. | [`convex/files.ts`](../convex/files.ts#L270-L289) |
-| **Binary File** (`deleteFile`) | Binary Storage (`_storage`) | Deleted via `ctx.storage.delete(item.storageId)` prior to file document deletion. | [`convex/files.ts`](../convex/files.ts#L286) |
+| **Binary File** (`deleteFile`) | Binary Storage (`_storage`) | Deleted via `releaseStorage` prior to file document deletion, unless a checkpoint still uses the blob. | [`convex/files.ts`](../convex/files.ts#L293) |
 | **Project Files** (`cleanup`) | Project `files` & storage | Bulk deletes all project files and associated storage files (used prior to repository re-import). | [`convex/system.ts`](../convex/system.ts#L478-L500) |
 
 > [!IMPORTANT]
@@ -980,7 +1041,7 @@ When implementing new Convex mutations or queries, follow this verification chec
 6. **Terminal State Protection:**
    - Do not overwrite terminal states (e.g., messages or execution events marked `cancelled`) with stale background updates.
 7. **Cascade Cleanup:**
-   - If deleting parent entities, clean up associated children and delete storage files (`ctx.storage.delete(storageId)`).
+   - If deleting parent entities, clean up associated children and give up storage files with `releaseStorage` ([`convex/storage.ts`](../convex/storage.ts)). Never call `ctx.storage.delete` directly, a checkpoint may still need the blob.
 8. **Denormalization Consistency:**
    - When mutating child entities that update parent summary fields (e.g. `projects.updatedAt`), patch the parent entity within the same mutation.
 9. **Security & Secrets:**

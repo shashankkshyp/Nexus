@@ -5,6 +5,7 @@ import { css } from "@codemirror/lang-css";
 import { json } from "@codemirror/lang-json";
 import { markdown } from "@codemirror/lang-markdown";
 import { python } from "@codemirror/lang-python";
+import { yaml } from "@codemirror/lang-yaml";
 import {
   getLanguageName,
   hasLanguageGrammar,
@@ -37,6 +38,9 @@ const createExtensionForFile = (filename: string): Extension => {
       return markdown();
     case "py":
       return python();
+    case "yaml":
+    case "yml":
+      return yaml();
     default:
       return [];
   }

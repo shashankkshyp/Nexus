@@ -1,13 +1,45 @@
 import { internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { verifyAuth } from "./auth";
-import { normalizeProjectName } from "../src/lib/project-name";
+import { releaseStorage } from "./storage";
 
-// Tool events can far outnumber the other rows of a project, so they are
-// deleted in batches that stay well inside Convex's transaction limits.
+// Bounded batch sizes keep every deletion transaction well inside Convex limits.
+export const MESSAGE_BATCH_SIZE = 200;
+export const CONVERSATION_BATCH_SIZE = 100;
+export const FILE_BATCH_SIZE = 100;
 export const EXECUTION_EVENT_BATCH_SIZE = 500;
+
+function isHiddenProject(project: Pick<Doc<"projects">, "deletionState"> | null | undefined): boolean {
+  return project?.deletionState === "deleting" || project?.deletionState === "failed";
+}
+
+async function deleteStorageForFile(
+  ctx: MutationCtx,
+  file: Pick<Doc<"files">, "_id" | "storageId">,
+) {
+  if (!file.storageId) return;
+  try {
+    await ctx.storage.delete(file.storageId);
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    // Only treat known "not found" / 404 storage errors as benign idempotency cases.
+    const isNotFoundError =
+      errorMessage.toLowerCase().includes("not found") ||
+      errorMessage.includes("404");
+
+    if (!isNotFoundError) {
+      throw new Error(
+        `Failed to delete storage file ${file.storageId} for file ${file._id}: ${errorMessage}`,
+      );
+    }
+    console.warn(
+      `Storage file ${file.storageId} for file ${file._id} already removed or not found:`,
+      errorMessage,
+    );
+  }
+}
 
 /**
  * Deletes up to one batch of execution events for a project: those that record
@@ -48,7 +80,145 @@ async function deleteExecutionEventBatch(
   return remaining === 0;
 }
 
-/** Finishes the cleanup that did not fit into the deleteProject transaction. */
+/**
+ * Runs one bounded cascading deletion pass for a project.
+ * Phases execute in dependency order and remove the project record only after
+ * all messages, conversations, execution events, files, and storage blobs are gone.
+ */
+async function runProjectDeletionStep(
+  ctx: MutationCtx,
+  projectId: Id<"projects">,
+): Promise<{ done: boolean }> {
+  // 1. Delete messages tied to this project via index.
+  const projectMessages = await ctx.db
+    .query("messages")
+    .withIndex("by_project_status", (q) => q.eq("projectId", projectId))
+    .take(MESSAGE_BATCH_SIZE);
+
+  for (const message of projectMessages) {
+    await ctx.db.delete("messages", message._id);
+  }
+  if (projectMessages.length === MESSAGE_BATCH_SIZE) {
+    return { done: false };
+  }
+
+  // 2. Delete conversations and any remaining messages/events tied only by conversationId.
+  const conversations = await ctx.db
+    .query("conversations")
+    .withIndex("by_project", (q) => q.eq("projectId", projectId))
+    .take(CONVERSATION_BATCH_SIZE);
+
+  let remainingMessageBudget = MESSAGE_BATCH_SIZE - projectMessages.length;
+  let remainingEventBudget = EXECUTION_EVENT_BATCH_SIZE;
+
+  for (const conversation of conversations) {
+    if (remainingMessageBudget > 0) {
+      const convMessages = await ctx.db
+        .query("messages")
+        .withIndex("by_conversation", (q) => q.eq("conversationId", conversation._id))
+        .take(remainingMessageBudget);
+      for (const message of convMessages) {
+        await ctx.db.delete("messages", message._id);
+      }
+      remainingMessageBudget -= convMessages.length;
+      if (remainingMessageBudget === 0) {
+        return { done: false };
+      }
+    } else {
+      return { done: false };
+    }
+
+    if (remainingEventBudget > 0) {
+      const convEvents = await ctx.db
+        .query("executionEvents")
+        .withIndex("by_conversation", (q) => q.eq("conversationId", conversation._id))
+        .take(remainingEventBudget);
+      for (const event of convEvents) {
+        await ctx.db.delete("executionEvents", event._id);
+      }
+      remainingEventBudget -= convEvents.length;
+      if (remainingEventBudget === 0) {
+        return { done: false };
+      }
+    } else {
+      return { done: false };
+    }
+
+    await ctx.db.delete("conversations", conversation._id);
+  }
+  if (conversations.length === CONVERSATION_BATCH_SIZE) {
+    return { done: false };
+  }
+
+  // 3. Delete any remaining execution events tied directly to this projectId.
+  if (remainingEventBudget > 0) {
+    const projectEvents = await ctx.db
+      .query("executionEvents")
+      .withIndex("by_project", (q) => q.eq("projectId", projectId))
+      .take(remainingEventBudget);
+
+    for (const event of projectEvents) {
+      await ctx.db.delete("executionEvents", event._id);
+    }
+    if (projectEvents.length === remainingEventBudget) {
+      return { done: false };
+    }
+  } else {
+    return { done: false };
+  }
+
+  // 4. Delete files and associated Convex storage blobs in bounded batches.
+  const files = await ctx.db
+    .query("files")
+    .withIndex("by_project", (q) => q.eq("projectId", projectId))
+    .take(FILE_BATCH_SIZE);
+
+  for (const file of files) {
+    await deleteStorageForFile(ctx, file);
+    await ctx.db.delete("files", file._id);
+  }
+  if (files.length === FILE_BATCH_SIZE) {
+    return { done: false };
+  }
+
+  // 5. All dependent records are gone; remove the project record itself.
+  const project = await ctx.db.get("projects", projectId);
+  if (project) {
+    await ctx.db.delete("projects", projectId);
+  }
+  return { done: true };
+}
+
+/** Finishes bounded cascading deletion when a project exceeds one transaction. */
+export const purgeProjectData = internalMutation({
+  args: {
+    projectId: v.id("projects"),
+  },
+  handler: async (ctx, args) => {
+    try {
+      const { done } = await runProjectDeletionStep(ctx, args.projectId);
+      if (!done) {
+        await ctx.scheduler.runAfter(0, internal.projects.purgeProjectData, {
+          projectId: args.projectId,
+        });
+      }
+      return { done };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const project = await ctx.db.get("projects", args.projectId);
+      if (project) {
+        await ctx.db.patch("projects", args.projectId, {
+          deletionState: "failed",
+          deletionError: message,
+          updatedAt: Date.now(),
+        });
+      }
+      throw error;
+    }
+  },
+});
+
+/** Finishes the execution event cleanup that did not fit into a single transaction. */
 export const purgeExecutionEvents = internalMutation({
   args: {
     projectId: v.id("projects"),
@@ -77,7 +247,7 @@ export const updateSettings = mutation({
 
     const project = await ctx.db.get("projects", args.id);
 
-    if (!project) throw new Error("Project not found");
+    if (!project || isHiddenProject(project)) throw new Error("Project not found");
 
     if (project.ownerId !== identity.subject)
       throw new Error("Unauthorized to update this project");
@@ -113,11 +283,13 @@ export const getPartial = query({
   handler: async (ctx, args) => {
     const identity = await verifyAuth(ctx);
 
-    return await ctx.db
+    const projects = await ctx.db
       .query("projects")
       .withIndex("by_owner", (q) => q.eq("ownerId", identity.subject))
       .order("desc")
       .take(args.limit);
+
+    return projects.filter((project) => !isHiddenProject(project));
   },
 });
 
@@ -126,11 +298,13 @@ export const get = query({
   handler: async (ctx) => {
     const identity = await verifyAuth(ctx);
 
-    return await ctx.db
+    const projects = await ctx.db
       .query("projects")
       .withIndex("by_owner", (q) => q.eq("ownerId", identity.subject))
       .order("desc")
       .collect();
+
+    return projects.filter((project) => !isHiddenProject(project));
   },
 });
 
@@ -143,7 +317,7 @@ export const getById = query({
 
     const project = await ctx.db.get("projects", args.id);
 
-    if (!project) throw new Error("Project not found");
+    if (!project || isHiddenProject(project)) throw new Error("Project not found");
 
     if (project.ownerId !== identity.subject)
       throw new Error("Unauthorized access to this project");
@@ -162,7 +336,7 @@ export const rename = mutation({
 
     const project = await ctx.db.get("projects", args.id);
 
-    if (!project) throw new Error("Project not found");
+    if (!project || isHiddenProject(project)) throw new Error("Project not found");
 
     if (project.ownerId !== identity.subject)
       throw new Error("Unauthorized access to this project");
@@ -188,47 +362,21 @@ export const deleteProject = mutation({
     if (project.ownerId !== identity.subject)
       throw new Error("Unauthorized to delete this project");
 
-    // 1. Delete all messages for conversations belonging to this project,
-    // as well as any messages referencing this projectId directly
-    const messages = await ctx.db
-      .query("messages")
-      .filter((q) => q.eq(q.field("projectId"), args.id))
-      .collect();
+    // Mark project hidden immediately so concurrent queries/mutations cannot see
+    // or mutate a partially deleted workspace.
+    await ctx.db.patch("projects", args.id, {
+      deletionState: "deleting",
+      deletionError: undefined,
+      updatedAt: Date.now(),
+    });
 
-    for (const message of messages) {
-      await ctx.db.delete("messages", message._id);
-    }
+    const { done } = await runProjectDeletionStep(ctx, args.id);
 
-    // 2. Delete all conversations for this project
-    const conversations = await ctx.db
-      .query("conversations")
-      .withIndex("by_project", (q) => q.eq("projectId", args.id))
-      .collect();
-
-    for (const conversation of conversations) {
-      // Also ensure any messages tied to this conversation (if projectId differed for any reason) are deleted
-      const convMessages = await ctx.db
-        .query("messages")
-        .withIndex("by_conversation", (q) => q.eq("conversationId", conversation._id))
-        .collect();
-
-      for (const msg of convMessages) {
-        await ctx.db.delete("messages", msg._id);
-      }
-
-      await ctx.db.delete("conversations", conversation._id);
-    }
-
-    // 3. Delete execution and tool telemetry. Whatever does not fit in this
-    // transaction is purged by a scheduled job, which Convex only enqueues if
-    // the deletion commits.
-    const conversationIds = conversations.map((conversation) => conversation._id);
-
-    if (await deleteExecutionEventBatch(ctx, args.id, conversationIds)) {
-      await ctx.scheduler.runAfter(0, internal.projects.purgeExecutionEvents, {
+    if (!done) {
+      await ctx.scheduler.runAfter(0, internal.projects.purgeProjectData, {
         projectId: args.id,
-        conversationIds,
       });
+      return { success: true, status: "deleting" as const };
     }
 
     // 4. Delete all files for this project and their associated Convex storage
@@ -238,34 +386,18 @@ export const deleteProject = mutation({
       .collect();
 
     for (const file of files) {
-      if (file.storageId) {
-        try {
-          await ctx.storage.delete(file.storageId);
-        } catch (error) {
-          const errorMessage =
-            error instanceof Error ? error.message : String(error);
-          // Only treat known "not found" / 404 storage errors as benign idempotency cases
-          const isNotFoundError =
-            errorMessage.toLowerCase().includes("not found") ||
-            errorMessage.includes("404");
-
-          if (!isNotFoundError) {
-            // Re-throw genuine storage failures to prevent leaving orphaned storage objects
-            throw new Error(
-              `Failed to delete storage file ${file.storageId} for file ${file._id}: ${errorMessage}`,
-            );
-          }
-          console.warn(
-            `Storage file ${file.storageId} for file ${file._id} already removed or not found:`,
-            errorMessage,
-          );
-        }
-      }
+      if (file.storageId) await releaseStorage(ctx, file.storageId, file._id);
       await ctx.db.delete("files", file._id);
     }
 
     // 5. Delete the project record
     await ctx.db.delete("projects", args.id);
+
+    // 6. All checkpoints together can be too large for this transaction. Without
+    // the project nobody can reach them, so they are deleted in the background.
+    await ctx.scheduler.runAfter(0, internal.checkpoints.purge, {
+      projectId: args.id,
+    });
 
     return { success: true };
   },

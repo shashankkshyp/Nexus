@@ -74,6 +74,9 @@ vi.mock("@/features/projects/hooks/use-projects", () => ({
   useProject: () => currentProjectMock,
 }));
 
+import { HTTPError } from "ky";
+import { toast } from "sonner";
+
 import { ExportPopover } from "@/features/projects/components/export-popover";
 import { Id } from "@/../convex/_generated/dataModel";
 
@@ -95,7 +98,7 @@ describe("ExportPopover - Issue #85: Persisted export failure details in retry U
 
   const openPopover = () => {
     act(() => {
-      const trigger = screen.getByText("Export");
+      const trigger = screen.getByRole("button", { name: "Export" });
       fireEvent.click(trigger);
     });
   };
@@ -624,6 +627,24 @@ describe("ExportPopover - Issue #85: Persisted export failure details in retry U
     });
   });
 
+  describe("Issue #296: Concurrent export rejection", () => {
+    it("shows the server's reason when an export is already running", async () => {
+      const message = "An export is already running for this project.";
+      const response = new Response(JSON.stringify({ error: message }), { status: 409 });
+      mockPost.mockRejectedValueOnce(
+        new (HTTPError as unknown as new (response: Response) => Error)(response),
+      );
+
+      render(<ExportPopover projectId={PROJECT_ID} />);
+      openPopover();
+      fireEvent.click(screen.getByRole("button", { name: "Create Repository" }));
+
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(message));
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+  });
+
   describe("Regression: Idle & Export Form Behavior", () => {
     it("19 & 20. renders export form when exportStatus is idle / undefined", () => {
       currentProjectMock = {
@@ -641,7 +662,7 @@ describe("ExportPopover - Issue #85: Persisted export failure details in retry U
       expect(screen.getByRole("button", { name: "Create Repository" })).toBeDefined();
     });
 
-    it("21. popover trigger and icon reflect failed state with red icon", () => {
+    it("21. opens from a focusable Export button that shows the failure icon", () => {
       currentProjectMock = {
         _id: PROJECT_ID,
         name: "my-test-project",
@@ -649,11 +670,15 @@ describe("ExportPopover - Issue #85: Persisted export failure details in retry U
       };
 
       render(<ExportPopover projectId={PROJECT_ID} />);
-      const exportText = screen.getByText("Export");
-      expect(exportText).toBeDefined();
-      // Icon is rendered inside trigger
-      const trigger = exportText.closest("div");
-      expect(trigger?.querySelector("svg")).toBeDefined();
+      const trigger = screen.getByRole("button", { name: "Export" });
+      expect(trigger).toBeInstanceOf(HTMLButtonElement);
+      trigger.focus();
+      expect(document.activeElement).toBe(trigger);
+      expect(trigger.querySelector("svg.text-red-500")).not.toBeNull();
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+      openPopover();
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
     });
   });
 

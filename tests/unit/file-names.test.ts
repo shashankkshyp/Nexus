@@ -38,6 +38,16 @@ vi.mock("octokit", () => ({
   },
 }));
 
+// The import worker resolves the OAuth token server-side from Clerk; the
+// event payload only carries the (non-secret) userId.
+vi.mock("@clerk/nextjs/server", () => ({
+  clerkClient: async () => ({
+    users: {
+      getUserOauthAccessToken: async () => ({ data: [{ token: "test-token" }] }),
+    },
+  }),
+}));
+
 import { getFileNameError } from "../../convex/fileNames";
 import * as files from "../../convex/files";
 import * as system from "../../convex/system";
@@ -255,7 +265,7 @@ describe("GitHub import", () => {
 
     const importRepo = importGithubRepo as unknown as (args: object) => Promise<unknown>;
     const result = await importRepo({
-      event: { data: { owner: "o", repo: "r", projectId, githubToken: "t" } },
+      event: { data: { owner: "o", repo: "r", projectId, userId: "owner" } },
       step: { run: (_name: string, fn: () => unknown) => fn() },
     });
 
