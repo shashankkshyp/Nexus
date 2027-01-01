@@ -8,6 +8,84 @@ interface UseAccessibleAllotmentOptions {
   minSizes: [number, number];
   defaultSizes: [number, number];
   stepSize?: number;
+  storageKey?: string;
+  maxFirstPaneSize?: number;
+}
+
+interface SanitizeOptions {
+  minSizes: [number, number];
+  maxFirstPaneSize?: number;
+}
+
+export function sanitizePanelSizes(
+  raw: unknown,
+  { minSizes, maxFirstPaneSize }: SanitizeOptions,
+): [number, number] | null {
+  if (!Array.isArray(raw) || raw.length !== 2) return null;
+  const first = raw[0];
+  const second = raw[1];
+
+  if (
+    typeof first !== "number" ||
+    typeof second !== "number" ||
+    !Number.isFinite(first) ||
+    !Number.isFinite(second) ||
+    first <= 0 ||
+    second <= 0
+  ) {
+    return null;
+  }
+
+  const minFirst = minSizes[0];
+  const minSecond = minSizes[1];
+  const total = first + second;
+  const maxFirst =
+    typeof maxFirstPaneSize === "number" && Number.isFinite(maxFirstPaneSize)
+      ? Math.max(minFirst, Math.min(maxFirstPaneSize, total - minSecond))
+      : Math.max(minFirst, total - minSecond);
+
+  const clampedFirst = Math.round(Math.min(maxFirst, Math.max(minFirst, first)));
+  const clampedSecond = Math.round(Math.max(minSecond, total - clampedFirst));
+  return [clampedFirst, clampedSecond];
+}
+
+export function loadPersistedPanelSizes(
+  storageKey: string,
+  options: SanitizeOptions,
+): [number, number] | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return sanitizePanelSizes(parsed, options);
+  } catch {
+    return null;
+  }
+}
+
+export function savePersistedPanelSizes(
+  storageKey: string,
+  sizes: number[],
+  options: SanitizeOptions,
+): void {
+  if (typeof window === "undefined") return;
+  const sanitized = sanitizePanelSizes(sizes, options);
+  if (!sanitized) return;
+  try {
+    window.localStorage.setItem(storageKey, JSON.stringify(sanitized));
+  } catch {
+    // Ignore storage quota or private browsing errors
+  }
+}
+
+export function clearPersistedPanelSizes(storageKey: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(storageKey);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export const useAccessibleAllotment = ({
@@ -15,6 +93,8 @@ export const useAccessibleAllotment = ({
   minSizes,
   defaultSizes,
   stepSize = 24,
+  storageKey,
+  maxFirstPaneSize,
 }: UseAccessibleAllotmentOptions) => {
   const minimumFirstPaneSize = minSizes[0];
   const minimumSecondPaneSize = minSizes[1];
@@ -24,6 +104,7 @@ export const useAccessibleAllotment = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const sizesRef = useRef<number[]>(defaultSizes);
   const hasMeasuredLayoutRef = useRef(false);
+  const isRestoringRef = useRef(false);
 
   const getSizing = useCallback(() => {
     const container = containerRef.current;
@@ -77,8 +158,41 @@ export const useAccessibleAllotment = ({
   const handleChange = useCallback((sizes: number[]) => {
     sizesRef.current = sizes;
     hasMeasuredLayoutRef.current = true;
+    if (storageKey && !isRestoringRef.current) {
+      savePersistedPanelSizes(storageKey, sizes, {
+        minSizes: [minimumFirstPaneSize, minimumSecondPaneSize],
+        maxFirstPaneSize,
+      });
+    }
     updateSeparatorAttributes();
-  }, [updateSeparatorAttributes]);
+  }, [maxFirstPaneSize, minimumFirstPaneSize, minimumSecondPaneSize, storageKey, updateSeparatorAttributes]);
+
+  const resetLayout = useCallback(() => {
+    if (storageKey) {
+      clearPersistedPanelSizes(storageKey);
+    }
+    sizesRef.current = [defaultFirstPaneSize, defaultSecondPaneSize];
+    hasMeasuredLayoutRef.current = false;
+    allotmentRef.current?.reset();
+    updateSeparatorAttributes();
+  }, [defaultFirstPaneSize, defaultSecondPaneSize, storageKey, updateSeparatorAttributes]);
+
+  // Restore persisted panel sizes after mount (SSR-safe)
+  useEffect(() => {
+    if (!storageKey) return;
+    const restored = loadPersistedPanelSizes(storageKey, {
+      minSizes: [minimumFirstPaneSize, minimumSecondPaneSize],
+      maxFirstPaneSize,
+    });
+    if (!restored) return;
+
+    isRestoringRef.current = true;
+    sizesRef.current = restored;
+    hasMeasuredLayoutRef.current = true;
+    allotmentRef.current?.resize(restored);
+    updateSeparatorAttributes();
+    isRestoringRef.current = false;
+  }, [maxFirstPaneSize, minimumFirstPaneSize, minimumSecondPaneSize, storageKey, updateSeparatorAttributes]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -112,6 +226,12 @@ export const useAccessibleAllotment = ({
       sizesRef.current = nextSizes;
       hasMeasuredLayoutRef.current = true;
       allotmentRef.current?.resize(nextSizes);
+      if (storageKey) {
+        savePersistedPanelSizes(storageKey, nextSizes, {
+          minSizes: [minimumFirstPaneSize, minimumSecondPaneSize],
+          maxFirstPaneSize,
+        });
+      }
       updateSeparatorAttributes();
     };
 
@@ -147,7 +267,7 @@ export const useAccessibleAllotment = ({
         separator.removeEventListener("keydown", handleKeyDown);
       });
     };
-  }, [getSizing, stepSize, updateSeparatorAttributes]);
+  }, [getSizing, maxFirstPaneSize, minimumFirstPaneSize, minimumSecondPaneSize, stepSize, storageKey, updateSeparatorAttributes]);
 
-  return { allotmentRef, containerRef, onChange: handleChange };
+  return { allotmentRef, containerRef, onChange: handleChange, resetLayout };
 };

@@ -55,15 +55,22 @@ export const ProjectIdLayout = ({
     useState<MobileWorkbenchSurface>("editor");
   const [isMobileLayout, setIsMobileLayout] = useState(false);
 
-  const workbenchLayout = useAccessibleAllotment({
+  const {
+    allotmentRef,
+    containerRef,
+    onChange: handleWorkbenchLayoutChange,
+    resetLayout: resetWorkbenchLayout,
+  } = useAccessibleAllotment({
     label: "Resize conversation sidebar",
     minSizes: [MIN_SIDEBAR_WIDTH, MIN_MAIN_CONTENT_WIDTH],
     defaultSizes: [DEFAULT_CONVERSATION_SIDEBAR_WIDTH, DEFAULT_MAIN_SIZE],
+    storageKey: `nexus:workbench-split:${projectId}`,
+    maxFirstPaneSize: MAX_SIDEBAR_WIDTH,
   });
 
   const handleResetWorkbenchLayout = useCallback(() => {
-    workbenchLayout.allotmentRef.current?.reset();
-  }, [workbenchLayout.allotmentRef]);
+    resetWorkbenchLayout();
+  }, [resetWorkbenchLayout]);
 
   const handleSelectedCode = useCallback((context: SelectedCodeContext) => {
     if (context.projectId !== projectId) return;
@@ -129,7 +136,7 @@ export const ProjectIdLayout = ({
           })}
         </nav>
       )}
-      <div ref={workbenchLayout.containerRef} className="flex-1 flex overflow-hidden min-w-0">
+      <div ref={containerRef} className="flex-1 flex overflow-hidden min-w-0">
         {isMobileLayout ? (
           <div className="relative h-full min-h-0 min-w-0 flex-1 overflow-hidden">
             <div
@@ -152,8 +159,8 @@ export const ProjectIdLayout = ({
           </div>
         ) : (
             <Allotment
-              ref={workbenchLayout.allotmentRef}
-              onChange={workbenchLayout.onChange}
+              ref={allotmentRef}
+              onChange={handleWorkbenchLayoutChange}
               className="flex-1 min-w-0"
               defaultSizes={[
                 DEFAULT_CONVERSATION_SIDEBAR_WIDTH,
