@@ -5,6 +5,7 @@ import { convex } from "@/lib/convex-client";
 
 import { api } from "../../../../../convex/_generated/api";
 import { Id } from "../../../../../convex/_generated/dataModel";
+import { getFileNameError } from "../../../../../convex/fileNames";
 
 interface RenameFileToolOptions {
   internalKey: string;
@@ -32,6 +33,11 @@ export const createRenameFileTool = ({
       }
 
       const { fileId, newName } = parsed.data;
+
+      // Checked before the step: a throw in there is retried first, and a
+      // production deployment hides the text of server errors.
+      const nameError = getFileNameError(newName);
+      if (nameError) return `Error: ${nameError}`;
 
       // Validate file exists before running the step
       const file = await convex.query(api.system.getFileById, {

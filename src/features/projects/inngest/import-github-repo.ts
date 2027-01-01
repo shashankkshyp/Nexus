@@ -8,6 +8,7 @@ import { inngest } from "@/inngest/client";
 
 import { api } from "../../../../convex/_generated/api";
 import { Id } from "../../../../convex/_generated/dataModel";
+import { getFileNameError } from "../../../../convex/fileNames";
 import { mapWithConcurrency, withExponentialBackoff } from "./utils";
 
 interface ImportGithubRepoEvent {
@@ -20,6 +21,17 @@ interface ImportGithubRepoEvent {
 // Configurable constants for chunking and concurrency
 export const IMPORT_BATCH_SIZE = 50;
 export const IMPORT_CONCURRENCY_LIMIT = 5;
+
+// Checks every segment: a refused folder also rules out everything inside it,
+// which would otherwise be created at the project root.
+const getPathError = (path: string) => {
+  for (const segment of path.split("/")) {
+    const error = getFileNameError(segment);
+    if (error) return error;
+  }
+
+  return null;
+};
 
 export const importGithubRepo = inngest.createFunction(
   {
@@ -118,7 +130,7 @@ export const importGithubRepo = inngest.createFunction(
       const map: Record<string, Id<"files">> = {};
 
       for (const folder of folders) {
-        if (!folder.path) continue;
+        if (!folder.path || getPathError(folder.path)) continue;
 
         const pathParts = folder.path.split("/");
         const name = pathParts.pop()!;
@@ -194,6 +206,9 @@ export const importGithubRepo = inngest.createFunction(
               }
 
               try {
+                const pathError = getPathError(file.path);
+                if (pathError) throw new Error(pathError);
+
                 // Fetch blob with exponential backoff & rate-limit handling
                 const { data: blob } = await withExponentialBackoff(
                   async () => {

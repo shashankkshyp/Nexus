@@ -13,6 +13,7 @@ export default defineSchema({
         v.literal("failed"),
       ),
     ),
+    exportRunId: v.optional(v.string()),
     exportStatus: v.optional(
       v.union(
         v.literal("exporting"),
@@ -21,7 +22,12 @@ export default defineSchema({
         v.literal("cancelled"),
       ),
     ),
+    exportMode: v.optional(v.union(v.literal("create"), v.literal("sync"))),
     exportRepoUrl: v.optional(v.string()),
+    exportRepoOwner: v.optional(v.string()),
+    exportRepoName: v.optional(v.string()),
+    exportRepoId: v.optional(v.number()),
+    exportRepoBranch: v.optional(v.string()),
     importProgress: v.optional(
       v.object({
         status: v.union(
@@ -43,6 +49,7 @@ export default defineSchema({
     ),
     exportProgress: v.optional(
       v.object({
+        exportRunId: v.optional(v.string()),
         status: v.union(
           v.literal("pending"),
           v.literal("running"),
@@ -50,6 +57,22 @@ export default defineSchema({
           v.literal("failed"),
           v.literal("cancelled"),
         ),
+        phase: v.optional(
+          v.union(
+            v.literal("initializing"),
+            v.literal("validating_repo"),
+            v.literal("creating_blobs"),
+            v.literal("creating_tree"),
+            v.literal("creating_commit"),
+            v.literal("updating_ref"),
+            v.literal("completed"),
+            v.literal("failed"),
+            v.literal("cancelled"),
+          ),
+        ),
+        treeSha: v.optional(v.string()),
+        commitSha: v.optional(v.string()),
+        retryable: v.optional(v.boolean()),
         totalFiles: v.number(),
         processedFiles: v.number(),
         successfulFiles: v.number(),
@@ -87,7 +110,12 @@ export default defineSchema({
     projectId: v.id("projects"),
     title: v.string(),
     updatedAt: v.number(),
-  }).index("by_project", ["projectId"]),
+  })
+    .index("by_project", ["projectId"])
+    .searchIndex("search_by_title", {
+      searchField: "title",
+      filterFields: ["projectId"],
+    }),
 
   messages: defineTable({
     conversationId: v.id("conversations"),
@@ -104,6 +132,15 @@ export default defineSchema({
   })
     .index("by_conversation", ["conversationId"])
     .index("by_project_status", ["projectId", "status"]),
+
+  // One row per user: AI units spent in the current minute and day (UTC).
+  aiUsage: defineTable({
+    userId: v.string(),
+    windowStart: v.number(),
+    windowUnits: v.number(),
+    dayStart: v.number(),
+    dayUnits: v.number(),
+  }).index("by_user", ["userId"]),
 
   executionEvents: defineTable({
     conversationId: v.id("conversations"),
@@ -137,6 +174,7 @@ export default defineSchema({
   })
     .index("by_message", ["messageId"])
     .index("by_conversation", ["conversationId"])
+    .index("by_project", ["projectId"])
     .index("by_execution", ["executionId"])
     .index("by_tool_execution", ["toolExecutionId"]),
 });

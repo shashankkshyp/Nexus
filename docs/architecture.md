@@ -216,6 +216,10 @@ sequenceDiagram
 - For practical details on runtime command parsing, environment variable injection, settings persistence, and preview URL detection, see the [WebContainer Preview Settings & Semantics Guide](webcontainer-preview-settings.md).
 - For complete browser support matrices, reverse-proxy header preservation guidelines, verification checks, and debugging procedures, see [Section 9: WebContainer Browser Compatibility and Deployment Guide](#9-webcontainer-browser-compatibility-and-deployment-guide).
 
+### AI usage limits
+
+`/api/messages`, `/api/projects/create-with-prompt`, `/api/quick-edit` and `/api/suggestion` call `enforceAiRateLimit` after authentication and validation, before any provider call or write. All four spend one per-user budget stored in the `aiUsage` table (suggestion = 1 unit, quick edit = 3, chat = 10). The defaults are 90 units per minute and 3000 per UTC day, set with `AI_RATE_LIMIT_PER_MINUTE` and `AI_DAILY_BUDGET` on the Convex deployment. Over the limit the route returns 429 with `Retry-After`; if the check itself fails it returns 503.
+
 ---
 
 ## 6. Development vs. Production Deployment Architecture
@@ -622,7 +626,7 @@ The Convex database schema defines 5 document tables: `projects`, `files`, `conv
 - **Important Fields:**
   - `projectId` (`v.id("projects")`): Reference to the parent project workspace.
   - `parentId` (*optional* `v.id("files")`): Reference to parent directory folder node; `undefined` indicates a root-level workspace file or folder.
-  - `name` (`v.string()`): Filename or directory name (must be unique among siblings sharing the same `parentId`).
+  - `name` (`v.string()`): Filename or directory name. Must be one safe path segment (checked by `getFileNameError` in [`convex/fileNames.ts`](../convex/fileNames.ts)) and unique among siblings sharing the same `parentId`.
   - `type` (`v.union("file", "folder")`): Discriminator indicating whether the node is a directory or a file.
   - `content` (*optional* `v.string()`): UTF-8 text content (populated for text files only; absent for binary files and folders).
   - `storageId` (*optional* `v.id("_storage")`): Reference to Convex binary storage file (populated for binary files only; absent for text files and folders).
@@ -1314,7 +1318,7 @@ tools: [
   - Query: `api.system.getFileById` (if `parentId` is non-empty, verifies folder exists and is `type === "folder"`).
   - Mutation: `api.system.createFiles` (batch inserts documents and checks for sibling collisions).
 - **Behavior & Errors:**
-  - Non-atomic per file: returns partial results array if some files fail (e.g. naming collisions) while others succeed.
+  - Non-atomic per file: returns partial results array if some files fail (e.g. naming collisions or invalid names) while others succeed.
 - **Tracking:** Wrapped in `runTrackedTool`. Tracks created file paths in `filePaths`.
 
 #### 5. `createFolder`

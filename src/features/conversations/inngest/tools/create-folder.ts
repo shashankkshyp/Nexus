@@ -5,6 +5,7 @@ import { convex } from "@/lib/convex-client";
 
 import { api } from "../../../../../convex/_generated/api";
 import { Id } from "../../../../../convex/_generated/dataModel";
+import { getFileNameError } from "../../../../../convex/fileNames";
 
 interface CreateFolderToolOptions {
   projectId: Id<"projects">;
@@ -38,6 +39,11 @@ export const createCreateFolderTool = ({
       }
 
       const { name, parentId } = parsed.data;
+
+      // Checked before the step: a throw in there is retried first, and a
+      // production deployment hides the text of server errors.
+      const nameError = getFileNameError(name);
+      if (nameError) return `Error: ${nameError}`;
 
       try {
         return await toolStep?.run("create-folder", async () => {

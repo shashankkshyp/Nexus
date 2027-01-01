@@ -14,7 +14,9 @@ let mockDb = {
   files: new Map(),
   conversations: new Map(),
   messages: new Map(),
+  executionEvents: new Map(),
 };
+let scheduled = [];
 let mockStorage = new Map();
 let deletedStorageIds = [];
 
@@ -25,7 +27,9 @@ function resetDb() {
     files: new Map(),
     conversations: new Map(),
     messages: new Map(),
+    executionEvents: new Map(),
   };
+  scheduled = [];
   mockStorage = new Map();
   deletedStorageIds = [];
 }
@@ -48,7 +52,11 @@ function loadConvexProjectsModule() {
       return {
         mutation: (config) => config,
         query: (config) => config,
+        internalMutation: (config) => config,
       };
+    }
+    if (id === "./_generated/api") {
+      return { internal: { projects: { purgeExecutionEvents: "projects:purgeExecutionEvents" } } };
     }
     if (id === "convex/values") {
       return {
@@ -57,6 +65,8 @@ function loadConvexProjectsModule() {
           string: () => ({ type: "string" }),
           number: () => ({ type: "number" }),
           optional: (inner) => ({ type: "optional", inner }),
+          array: (inner) => ({ type: "array", inner }),
+          record: (keys, values) => ({ type: "record", keys, values }),
           object: (fields) => ({ type: "object", fields }),
           union: (...types) => ({ type: "union", types }),
           literal: (val) => ({ type: "literal", val }),
@@ -82,6 +92,11 @@ function loadConvexProjectsModule() {
 
 function createMockCtx() {
   return {
+    scheduler: {
+      runAfter: async (delayMs, fn, args) => {
+        scheduled.push({ delayMs, fn, args });
+      },
+    },
     auth: {
       getUserIdentity: async () => mockUser,
     },
@@ -487,5 +502,80 @@ describe("Issue #7 - Project Deletion & Cascade Cleanup Tests", () => {
     // Verify project record and file record were NOT deleted due to the thrown error
     assert.strictEqual(mockDb.projects.has(pId), true);
     assert.strictEqual(mockDb.files.has("files_fail"), true);
+  });
+
+  function seedProjectWithEvents(groups) {
+    mockUser = { subject: "user_owner" };
+    mockDb.projects.set("projects_1", { _id: "projects_1", ownerId: "user_owner" });
+    mockDb.projects.set("projects_2", { _id: "projects_2", ownerId: "user_owner" });
+    mockDb.conversations.set("conversations_1", { _id: "conversations_1", projectId: "projects_1" });
+    mockDb.conversations.set("conversations_2", { _id: "conversations_2", projectId: "projects_1" });
+    mockDb.conversations.set("conversations_other", { _id: "conversations_other", projectId: "projects_2" });
+
+    let next = 0;
+    for (const { count, projectId, conversationId, eventType = "tool_complete" } of groups) {
+      for (let i = 0; i < count; i++) {
+        const _id = `executionEvents_${next++}`;
+        mockDb.executionEvents.set(_id, { _id, projectId, conversationId, eventType });
+      }
+    }
+  }
+
+  const remainingEvents = () => [...mockDb.executionEvents.values()];
+
+  test("removes execution events of every conversation and leaves other projects alone", async () => {
+    seedProjectWithEvents([
+      { count: 3, projectId: "projects_1", conversationId: "conversations_1", eventType: "tool_start" },
+      { count: 2, projectId: "projects_1", conversationId: "conversations_2", eventType: "execution_fail" },
+      // Records the project id but its conversation is already gone.
+      { count: 1, projectId: "projects_1", conversationId: "conversations_gone" },
+      // Tied to the project only through its conversation.
+      { count: 1, projectId: "projects_stale", conversationId: "conversations_2" },
+      { count: 4, projectId: "projects_2", conversationId: "conversations_other" },
+    ]);
+
+    await projectsModule.deleteProject.handler(createMockCtx(), { id: "projects_1" });
+
+    assert.strictEqual(remainingEvents().length, 4);
+    assert.ok(remainingEvents().every((event) => event.projectId === "projects_2"));
+    assert.strictEqual(scheduled.length, 0);
+  });
+
+  test("purges a large history in scheduled batches until nothing is left", async () => {
+    const batch = projectsModule.EXECUTION_EVENT_BATCH_SIZE;
+    seedProjectWithEvents([
+      { count: batch * 2 + 10, projectId: "projects_1", conversationId: "conversations_1" },
+      { count: 5, projectId: "projects_stale", conversationId: "conversations_2" },
+      { count: 1, projectId: "projects_2", conversationId: "conversations_other" },
+    ]);
+    const ctx = createMockCtx();
+
+    await projectsModule.deleteProject.handler(ctx, { id: "projects_1" });
+    assert.strictEqual(remainingEvents().length, batch + 16);
+    assert.strictEqual(mockDb.projects.has("projects_1"), false);
+
+    let runs = 0;
+    while (scheduled.length > 0) {
+      const job = scheduled.shift();
+      assert.strictEqual(job.fn, "projects:purgeExecutionEvents");
+      await projectsModule.purgeExecutionEvents.handler(ctx, job.args);
+      assert.ok(++runs < 10, "purge must terminate");
+    }
+
+    assert.strictEqual(runs, 2);
+    assert.deepStrictEqual(remainingEvents().map((event) => event.projectId), ["projects_2"]);
+  });
+
+  test("a rejected deletion removes no execution events", async () => {
+    seedProjectWithEvents([{ count: 3, projectId: "projects_1", conversationId: "conversations_1" }]);
+    mockUser = { subject: "user_attacker" };
+
+    await assert.rejects(
+      () => projectsModule.deleteProject.handler(createMockCtx(), { id: "projects_1" }),
+      { message: "Unauthorized to delete this project" },
+    );
+
+    assert.strictEqual(remainingEvents().length, 3);
+    assert.strictEqual(scheduled.length, 0);
   });
 });

@@ -1,4 +1,5 @@
 import ky from "ky";
+import { aiLimitMessage } from "@/lib/ai-limit-message";
 import { toast } from "sonner";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CopyIcon, HistoryIcon, LoaderIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
@@ -195,8 +196,8 @@ export const ConversationSidebar = ({
           message: promptToResubmit,
         },
       });
-    } catch {
-      toast.error("Message failed to send");
+    } catch (error) {
+      toast.error(aiLimitMessage(error) ?? "Message failed to send");
     }
   };
 
@@ -332,8 +333,8 @@ export const ConversationSidebar = ({
         },
       });
       setInput("");
-    } catch {
-      toast.error("Message failed to send");
+    } catch (error) {
+      toast.error(aiLimitMessage(error) ?? "Message failed to send");
     }
   };
 

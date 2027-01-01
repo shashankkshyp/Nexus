@@ -22,6 +22,12 @@ export const MAX_OPEN_CLAIMED_ISSUES = 5;
 const CLOSING_REFERENCE_REGEX =
   /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+(?:([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)#)?(\d+)\b/gi;
 
+// Use a fresh matcher for each scan so a prior global-regexp operation cannot
+// carry a non-zero lastIndex into the next independent text parse.
+function closingReferenceMatches(text) {
+  return text.matchAll(new RegExp(CLOSING_REFERENCE_REGEX.source, CLOSING_REFERENCE_REGEX.flags));
+}
+
 export const ISSUE_INSTRUCTIONS_MARKER = 'Welcome to Nexus | SWoC 2027!';
 export const ISSUE_INSTRUCTIONS_BODY = `👋 Welcome to Nexus | SWoC 2027!
 
@@ -82,7 +88,7 @@ export function extractLinkedIssueNumbers(text) {
   }
   const numbers = new Set();
   let match;
-  for (const match of text.matchAll(CLOSING_REFERENCE_REGEX)) {
+  for (const match of closingReferenceMatches(text)) {
     const num = Number.parseInt(match[3], 10);
     if (Number.isSafeInteger(num) && num > 0) {
       numbers.add(num);
@@ -103,7 +109,7 @@ export function extractLinkedIssueReferences(text, defaultOwner, defaultRepo) {
   if (typeof text !== 'string' || !text.trim()) return [];
 
   const references = new Map();
-  for (const match of text.matchAll(CLOSING_REFERENCE_REGEX)) {
+  for (const match of closingReferenceMatches(text)) {
     const number = Number.parseInt(match[3], 10);
     if (!Number.isSafeInteger(number) || number < 1) continue;
 
@@ -122,8 +128,11 @@ export function extractLinkedIssueReferences(text, defaultOwner, defaultRepo) {
       continue;
     }
 
-    const key = `${owner.toLowerCase()}/${repo.toLowerCase()}#${number}`;
-    references.set(key, { owner, repo, number });
+    const normalizedOwner = owner.toLowerCase();
+    const normalizedRepo = repo.toLowerCase();
+
+    const key = `${normalizedOwner}/${normalizedRepo}#${number}`;
+    references.set(key, { owner: normalizedOwner, repo: normalizedRepo, number });
   }
   return Array.from(references.values());
 }
@@ -150,7 +159,7 @@ export function extractIssueNumbers(text) {
  */
 export function countClosingIssueReferences(text) {
   if (typeof text !== 'string' || !text.trim()) return 0;
-  return Array.from(text.matchAll(CLOSING_REFERENCE_REGEX)).length;
+  return Array.from(closingReferenceMatches(text)).length;
 }
 
 /**
