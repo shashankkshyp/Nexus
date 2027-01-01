@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from "vitest";
+import React from "react";
+import { render, cleanup } from "@testing-library/react";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { EditorState, type Transaction } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
 import { history, isolateHistory, redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
+import { CodeEditor } from "@/features/editor/components/code-editor";
 import { clearEditorHistory, restoreEditorState, saveEditorHistory } from "@/features/editor/utils/persistent-history";
 import { useEditorStore } from "@/features/editor/store/use-editor-store";
 import type { Id } from "../../convex/_generated/dataModel";
@@ -17,6 +21,7 @@ function run(state: EditorState, command: typeof undo) {
 }
 
 beforeEach(() => localStorage.clear());
+afterEach(() => cleanup());
 
 describe("persistent editor history", () => {
   it("restores undo and redo for the same document after remount", () => {
@@ -74,5 +79,93 @@ describe("persistent editor history", () => {
     store.resolveConflictKeepLocal(project, file);
     expect(store.markSavingStart(project, file)).toBe("local");
     store.closeAllTabs(project);
+  });
+
+  it("resets history when reusing CodeEditor for a different file or project with the same language and content", () => {
+    const projectA = "proj_a" as Id<"projects">;
+    const projectB = "proj_b" as Id<"projects">;
+    const fileA = "file_a" as Id<"files">;
+    const fileB = "file_b" as Id<"files">;
+    const sharedContent = "const x = 1;";
+
+    // Seed saved history for fileA only (matching sharedContent).
+    const stateA = edit(EditorState.create({ doc: "const x = ", extensions }), "1;");
+    saveEditorHistory(stateA, projectA, fileA, localStorage);
+
+    const onChange = vi.fn();
+    const { container, rerender } = render(
+      React.createElement(CodeEditor, {
+        projectId: projectA,
+        fileId: fileA,
+        fileName: "a.ts",
+        initialValue: sharedContent,
+        onChange,
+      })
+    );
+
+    const viewA = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+    expect(undoDepth(viewA.state)).toBe(1);
+
+    // Switch to a different file with the same language and exact same content.
+    rerender(
+      React.createElement(CodeEditor, {
+        projectId: projectA,
+        fileId: fileB,
+        fileName: "b.ts",
+        initialValue: sharedContent,
+        onChange,
+      })
+    );
+
+    const viewB = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+    expect(viewB).not.toBe(viewA);
+    expect(undoDepth(viewB.state)).toBe(0);
+
+    // Switch to a different project with the same fileId, language, and content.
+    rerender(
+      React.createElement(CodeEditor, {
+        projectId: projectB,
+        fileId: fileA,
+        fileName: "a.ts",
+        initialValue: sharedContent,
+        onChange,
+      })
+    );
+
+    const viewOtherProject = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+    expect(undoDepth(viewOtherProject.state)).toBe(0);
+  });
+
+  it("preserves destination file history when switching files with different content", () => {
+    const project = "proj_a" as Id<"projects">;
+    const fileA = "file_a" as Id<"files">;
+    const fileB = "file_b" as Id<"files">;
+
+    const stateB = edit(EditorState.create({ doc: "const b = ", extensions }), "2;");
+    saveEditorHistory(stateB, project, fileB, localStorage);
+
+    const { container, rerender } = render(
+      React.createElement(CodeEditor, {
+        projectId: project,
+        fileId: fileA,
+        fileName: "a.ts",
+        initialValue: "const a = 1;",
+        onChange: vi.fn(),
+      })
+    );
+
+    rerender(
+      React.createElement(CodeEditor, {
+        projectId: project,
+        fileId: fileB,
+        fileName: "b.ts",
+        initialValue: "const b = 2;",
+        onChange: vi.fn(),
+      })
+    );
+
+    const viewB = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+    expect(viewB.state.doc.toString()).toBe("const b = 2;");
+    expect(undoDepth(viewB.state)).toBe(1);
   });
 });

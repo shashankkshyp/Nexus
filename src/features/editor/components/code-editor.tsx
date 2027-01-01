@@ -53,6 +53,7 @@ export const CodeEditor = (props: Props) => {
   const onCursorPositionChange = props.onCursorPositionChange;
   const editorRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const viewIdentityRef = useRef<{ projectId: Id<"projects">; fileId: Id<"files"> } | null>(null);
   const wrapCompartmentRef = useRef<Compartment | null>(null);
   const minimapCompartmentRef = useRef<Compartment | null>(null);
   const historyCompartmentRef = useRef<Compartment | null>(null);
@@ -83,7 +84,14 @@ export const CodeEditor = (props: Props) => {
   // (e.g. conflict accepted or baseline loaded) and differs from editor doc
   useEffect(() => {
     const view = viewRef.current;
-    if (view && initialValue !== undefined) {
+    const identity = viewIdentityRef.current;
+    if (
+      view &&
+      identity &&
+      identity.projectId === projectId &&
+      identity.fileId === fileId &&
+      initialValue !== undefined
+    ) {
       const currentDoc = view.state.doc.toString();
       if (currentDoc !== initialValue) {
         const compartment = historyCompartmentRef.current;
@@ -206,6 +214,7 @@ export const CodeEditor = (props: Props) => {
     const view = new EditorView({ state, parent: editorRef.current });
 
     viewRef.current = view;
+    viewIdentityRef.current = { projectId, fileId };
     window.addEventListener("pagehide", persistHistory);
 
     // Report initial cursor position upon mount
@@ -221,12 +230,13 @@ export const CodeEditor = (props: Props) => {
       window.removeEventListener("pagehide", persistHistory);
       view.destroy();
       viewRef.current = null;
+      viewIdentityRef.current = null;
       wrapCompartmentRef.current = null;
       minimapCompartmentRef.current = null;
       historyCompartmentRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- initialValue, initial lineWrapping, and initial minimapEnabled are only used for initial setup
-  }, [languageExtension]);
+  }, [languageExtension, projectId, fileId]);
 
   return (
     <div ref={editorRef} className="size-full pl-4 bg-background" />
