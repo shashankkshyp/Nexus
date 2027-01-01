@@ -49,8 +49,16 @@ vi.mock("@/features/conversations/hooks/use-conversations", () => ({
   useCreateConversation: () => mockCreateConversation,
   useRenameConversation: () => mockRenameConversation,
   useDeleteConversation: () => mockDeleteConversation,
-  useMessages: () => [],
-  useExecutionEvents: () => [],
+  useMessages: () => ({
+    messages: [],
+    status: "Exhausted" as const,
+    loadMore: vi.fn(),
+  }),
+  useExecutionEvents: () => ({
+    events: [],
+    status: "Exhausted" as const,
+    loadMore: vi.fn(),
+  }),
 }));
 
 vi.mock("sonner", () => ({
