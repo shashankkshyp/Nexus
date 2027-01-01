@@ -2,6 +2,8 @@ import ky from "ky";
 import { z } from "zod";
 import { toast } from "sonner";
 
+import { aiLimitMessage } from "@/lib/ai-limit-message";
+
 const suggestionRequestSchema = z.object({
   fileName: z.string(),
   code: z.string(),
@@ -43,7 +45,10 @@ export const fetcher = async (
     if (error instanceof Error && error.name === "AbortError") {
       return null;
     }
-    toast.error("Failed to fetch AI completion");
+    const limit = aiLimitMessage(error);
+    // A fixed id keeps repeated rejections in one toast.
+    if (limit) toast.error(limit, { id: "ai-limit" });
+    else toast.error("Failed to fetch AI completion");
     return null;
   }
 };

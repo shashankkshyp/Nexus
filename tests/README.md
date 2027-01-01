@@ -19,7 +19,7 @@ Nexus organizes its test infrastructure into three categories:
 ## 📋 Test Inventory
 
 ### Group A — Vitest Unit Tests (`npm test`)
-Configured in `vitest.config.ts` (`include: ["tests/unit/**/*.test.{ts,tsx}"]`). Tested in Node or JSDOM environments.
+Configured in `vitest.config.ts` (`include: ["tests/unit/**/*.test.{ts,tsx}"]`). Tested in Node or JSDOM environments. The list below is a selection, not every file. To see the complete set, run `git ls-files tests/unit`.
 - `tests/unit/api-schema.test.ts`: Zod request schemas and boundary validation.
 - `tests/unit/conversation-sidebar-accessibility.test.tsx`: Sidebar action buttons and accessibility attributes.
 - `tests/unit/editor-autosave.test.tsx`: Independent per-file debounce timers, tab switching, and cleanup.
@@ -46,6 +46,21 @@ Subsystem contracts using Node's built-in `node:test` runner. Uses explicit file
 - `tests/interactive-terminal.test.js`: WebContainer xterm integration, shell lifecycles, and `SIGINT` handling.
 - `tests/tool-handlers-tracking.test.js`: Execution step wrapper and file modification tracking.
 - `tests/tool-retry-idempotency.test.js`: Deterministic execution IDs for Inngest step retries.
+
+### Other Standalone Tests (not in `npm run test:regression`)
+These files also use `node:test`, but they are not listed in the `test:regression` script, so `npm run test:all`, `npm run preflight` and CI do not run them. They need no special mocks. They import TypeScript sources directly, which the supported Node versions can run without a build step.
+- `tests/conversation-scroll-position.test.js`: Saving, restoring and clearing the scroll position of each conversation.
+- `tests/language-fallback.test.js`: Plain Text fallback for files without a CodeMirror grammar.
+- `tests/projects-list-state.test.js`: Loading, error, empty and ready states of the projects list.
+
+Run them individually:
+```bash
+node --test tests/conversation-scroll-position.test.js
+node --test tests/language-fallback.test.js
+node --test tests/projects-list-state.test.js
+```
+
+To see every standalone test file, run `git ls-files "tests/*.test.js"`.
 
 ### Group C — Special-Runtime Integration Tests
 Stand-alone test files that mock complex external Convex server schema definitions or internal API functions.

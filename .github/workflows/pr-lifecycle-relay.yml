@@ -1,0 +1,18 @@
+name: PR Lifecycle Relay
+
+on:
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - ready_for_review
+
+permissions:
+  contents: none
+
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Record pull request event
+        run: echo "A read-only pull request lifecycle event was received."

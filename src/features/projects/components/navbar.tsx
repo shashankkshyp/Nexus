@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { normalizeProjectName } from "@/lib/project-name";
 
 import { Id } from "../../../../convex/_generated/dataModel";
 import { useProject, useRenameProject } from "../hooks/use-projects";
@@ -60,8 +61,19 @@ export const Navbar = ({
     isCommittedRef.current = true;
 
     if (!project) return;
-    const trimmedName = name.trim();
-    if (!trimmedName || trimmedName === project.name) {
+    let trimmedName: string;
+    try {
+      trimmedName = normalizeProjectName(name);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Invalid project name");
+      if (!name.trim()) {
+        setIsRenaming(false);
+      } else {
+        isCommittedRef.current = false;
+      }
+      return;
+    }
+    if (trimmedName === project.name) {
       setIsRenaming(false);
       return;
     }

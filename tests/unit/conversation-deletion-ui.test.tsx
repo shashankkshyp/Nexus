@@ -20,11 +20,32 @@ let mockConversations: Array<{ _id: string; title: string; _creationTime: number
   { _id: "conv_1", title: "First Conversation", _creationTime: Date.now() - 60000 },
   { _id: "conv_2", title: "Second Conversation", _creationTime: Date.now() - 30000 },
 ];
+let mockPaginationStatus:
+  | "LoadingFirstPage"
+  | "CanLoadMore"
+  | "LoadingMore"
+  | "Exhausted" = "Exhausted";
+let mockConversationsError: Error | null = null;
+const mockLoadMore = vi.fn();
 
 vi.mock("@/features/conversations/hooks/use-conversations", () => ({
+  CONVERSATIONS_PAGE_SIZE: 20,
   useConversation: (id: string | null) =>
     id ? { _id: id, title: mockConversations.find((c) => c._id === id)?.title ?? "Active Conversation" } : null,
   useConversations: () => mockConversations,
+  useConversationsPaginated: () => {
+    if (mockConversationsError) {
+      throw mockConversationsError;
+    }
+    return {
+      results: mockConversations,
+      status: mockPaginationStatus,
+      loadMore: mockLoadMore,
+      isLoading:
+        mockPaginationStatus === "LoadingFirstPage" ||
+        mockPaginationStatus === "LoadingMore",
+    };
+  },
   useCreateConversation: () => mockCreateConversation,
   useRenameConversation: () => mockRenameConversation,
   useDeleteConversation: () => mockDeleteConversation,
@@ -47,6 +68,8 @@ import { toast } from "sonner";
 describe("Conversation Deletion UI & Selection Tests", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockPaginationStatus = "Exhausted";
+    mockConversationsError = null;
     mockConversations = [
       { _id: "conv_1", title: "First Conversation", _creationTime: Date.now() - 60000 },
       { _id: "conv_2", title: "Second Conversation", _creationTime: Date.now() - 30000 },
@@ -269,6 +292,91 @@ describe("Conversation Deletion UI & Selection Tests", () => {
       await waitFor(() => {
         expect(mockDeleteConversation).toHaveBeenCalledWith({ conversationId: "conv_single" });
       });
+    });
+  });
+
+  describe("PastConversationsDialog Pagination & States", () => {
+    it("renders loading, empty, load more, and end-of-list states", () => {
+      mockPaginationStatus = "LoadingFirstPage";
+      const { rerender } = render(
+        <PastConversationsDialog
+          projectId={"proj_1" as Id<"projects">}
+          open={true}
+          onOpenChange={vi.fn()}
+          onSelect={vi.fn()}
+        />,
+      );
+      expect(screen.getByRole("status").textContent).toContain(
+        "Loading conversations...",
+      );
+
+      mockPaginationStatus = "Exhausted";
+      mockConversations = [];
+      rerender(
+        <PastConversationsDialog
+          projectId={"proj_1" as Id<"projects">}
+          open={true}
+          onOpenChange={vi.fn()}
+          onSelect={vi.fn()}
+        />,
+      );
+      expect(screen.getByText("No conversations found.")).toBeDefined();
+
+      mockConversations = [
+        { _id: "conv_1", title: "First Conversation", _creationTime: Date.now() - 60000 },
+        { _id: "conv_2", title: "Second Conversation", _creationTime: Date.now() - 30000 },
+      ];
+      mockPaginationStatus = "CanLoadMore";
+      rerender(
+        <PastConversationsDialog
+          projectId={"proj_1" as Id<"projects">}
+          open={true}
+          onOpenChange={vi.fn()}
+          onSelect={vi.fn()}
+        />,
+      );
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Load more conversations" }),
+      );
+      expect(mockLoadMore).toHaveBeenCalledWith(20);
+
+      mockPaginationStatus = "Exhausted";
+      rerender(
+        <PastConversationsDialog
+          projectId={"proj_1" as Id<"projects">}
+          open={true}
+          onOpenChange={vi.fn()}
+          onSelect={vi.fn()}
+        />,
+      );
+      expect(screen.getByText("Showing all 2 conversations")).toBeDefined();
+    });
+
+    it("handles query errors and retries cleanly", async () => {
+      const consoleErrorSpy = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => {});
+      mockConversationsError = new Error("Failed to load");
+
+      render(
+        <PastConversationsDialog
+          projectId={"proj_1" as Id<"projects">}
+          open={true}
+          onOpenChange={vi.fn()}
+          onSelect={vi.fn()}
+        />,
+      );
+
+      expect((await screen.findByRole("alert")).textContent).toContain(
+        "Unable to load conversations.",
+      );
+
+      mockConversationsError = null;
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      expect(await screen.findByText("First Conversation")).toBeDefined();
+
+      consoleErrorSpy.mockRestore();
     });
   });
 });

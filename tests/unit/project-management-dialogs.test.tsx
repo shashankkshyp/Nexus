@@ -337,6 +337,18 @@ describe("project rename", () => {
     fireEvent.change(input, { target: { value: "   " } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(mockRenameProject).not.toHaveBeenCalled();
+    expect(mockToast.error).toHaveBeenCalledWith("Project name cannot be empty");
+  });
+
+  it("rejects oversized names and allows correcting them", async () => {
+    const input = startRename();
+    fireEvent.change(input, { target: { value: "x".repeat(101) } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(mockRenameProject).not.toHaveBeenCalled();
+    expect(mockToast.error).toHaveBeenCalledWith("Project name must be at most 100 characters");
+    fireEvent.change(input, { target: { value: " " + "x".repeat(100) + " " } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(mockRenameProject).toHaveBeenCalledWith({ id: "project_1", name: "x".repeat(100) }));
   });
 
   it("preserves the current name and reports a failed rename", async () => {

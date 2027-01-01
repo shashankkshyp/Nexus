@@ -271,11 +271,13 @@ describe("file-tree utils", () => {
     it("should detect newly created directories and modified files", () => {
       const prevSnapshot = {
         files: new Map([["index.ts", "console.log(1);"]]),
+        binaryFiles: new Map<string, Id<"_storage">>(),
         directories: new Set<string>(),
       };
 
       const currentSnapshot = {
         files: new Map([["index.ts", "console.log(2);"], ["src/utils/math.ts", "export const add = () => {};"]]),
+        binaryFiles: new Map<string, Id<"_storage">>(),
         directories: new Set(["src", "src/utils"]),
       };
 
