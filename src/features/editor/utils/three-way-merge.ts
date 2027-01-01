@@ -199,7 +199,6 @@ export function threeWayMerge(
       }
     }
 
-    const baseRegion = baseLines.slice(regionStart, regionEnd);
     const renderRegion = (chunks: Chunk[], lines: string[]) => {
       const result: string[] = [];
       let position = regionStart;

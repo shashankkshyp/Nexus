@@ -53,12 +53,15 @@ export const EditorView = ({
   const activeFile = useFile(activeTabId);
   const updateFile = useUpdateFile();
   const [cursorPosition, setCursorPosition] = useState<CursorPosition>({ line: 1, column: 1 });
+  const [cursorTabId, setCursorTabId] = useState(activeTabId);
   const autosaveTimersRef = useRef<Map<Id<"files">, NodeJS.Timeout>>(new Map());
 
-  // Reset cursor position to Line 1, Column 1 when switching active tabs
-  useEffect(() => {
+  // Reset cursor position to Line 1, Column 1 when switching active tabs.
+  // Adjusting during render avoids an extra post-commit render pass.
+  if (cursorTabId !== activeTabId) {
+    setCursorTabId(activeTabId);
     setCursorPosition({ line: 1, column: 1 });
-  }, [activeTabId]);
+  }
 
   // Cleanup all pending autosave timers on unmount or project change
   useEffect(() => {
