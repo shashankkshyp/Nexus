@@ -97,10 +97,13 @@ export const ProjectIdView = ({
     allotmentRef,
     containerRef,
     onChange: handleEditorLayoutChange,
+    resetLayout: resetEditorLayout,
   } = useAccessibleAllotment({
     label: "Resize file explorer",
     minSizes: [MIN_SIDEBAR_WIDTH, MIN_EDITOR_WIDTH],
     defaultSizes: [DEFAULT_SIDEBAR_WIDTH, DEFAULT_MAIN_SIZE],
+    storageKey: `nexus:editor-split:${projectId}`,
+    maxFirstPaneSize: MAX_SIDEBAR_WIDTH,
   });
   const previewLayoutResetRef = useRef<(() => void) | null>(null);
   const handlePreviewLayoutResetRegistration = useCallback((reset: (() => void) | null) => {
@@ -108,9 +111,9 @@ export const ProjectIdView = ({
   }, []);
   const handleResetWorkbenchLayout = useCallback(() => {
     onResetWorkbenchLayout?.();
-    allotmentRef.current?.reset();
+    resetEditorLayout();
     previewLayoutResetRef.current?.();
-  }, [allotmentRef, onResetWorkbenchLayout]);
+  }, [onResetWorkbenchLayout, resetEditorLayout]);
 
   const editorTabRef = useRef<HTMLDivElement | null>(null);
   const previewTabRef = useRef<HTMLDivElement | null>(null);
