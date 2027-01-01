@@ -5,6 +5,10 @@ import { verifyAuth } from "./auth";
 
 export const PRESENCE_LEASE_MS = 15_000;
 
+// Cap the number of expired records swept per heartbeat so cleanup cost stays
+// constant as concurrent presence grows instead of scanning every entry.
+const EXPIRED_PRESENCE_CLEANUP_BATCH = 25;
+
 const PRESENCE_COLORS = [
   "#3b82f6", // blue
   "#10b981", // emerald
@@ -80,20 +84,25 @@ export const heartbeat = mutation({
     const now = Date.now();
     const leaseExpiresAt = now + PRESENCE_LEASE_MS;
 
-    // Clean up expired presence records for this project opportunistically
-    const projectEntries = await ctx.db
+    // Sweep a bounded batch of expired records for this project so cleanup
+    // stays O(1) per heartbeat regardless of concurrent presence size.
+    const expiredEntries = await ctx.db
       .query("presence")
-      .withIndex("by_project", (q) => q.eq("projectId", args.projectId))
-      .collect();
+      .withIndex("by_project_lease", (q) =>
+        q.eq("projectId", args.projectId).lt("leaseExpiresAt", now),
+      )
+      .take(EXPIRED_PRESENCE_CLEANUP_BATCH);
 
-    let existingEntryId: Id<"presence"> | null = null;
-    for (const entry of projectEntries) {
-      if (entry.sessionId === args.sessionId) {
-        existingEntryId = entry._id;
-      } else if (entry.leaseExpiresAt <= now) {
-        await ctx.db.delete("presence", entry._id);
-      }
+    for (const entry of expiredEntries) {
+      await ctx.db.delete("presence", entry._id);
     }
+
+    const existingEntry = await ctx.db
+      .query("presence")
+      .withIndex("by_project_session", (q) =>
+        q.eq("projectId", args.projectId).eq("sessionId", args.sessionId),
+      )
+      .first();
 
     const payload = {
       projectId: args.projectId,
@@ -108,9 +117,9 @@ export const heartbeat = mutation({
       updatedAt: now,
     };
 
-    if (existingEntryId) {
-      await ctx.db.patch("presence", existingEntryId, payload);
-      return existingEntryId;
+    if (existingEntry) {
+      await ctx.db.patch("presence", existingEntry._id, payload);
+      return existingEntry._id;
     }
 
     return await ctx.db.insert("presence", payload);

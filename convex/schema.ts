@@ -164,5 +164,6 @@ export default defineSchema({
     .index("by_project", ["projectId"])
     .index("by_project_file", ["projectId", "fileId"])
     .index("by_project_session", ["projectId", "sessionId"])
+    .index("by_project_lease", ["projectId", "leaseExpiresAt"])
     .index("by_lease_expires", ["leaseExpiresAt"]),
 });

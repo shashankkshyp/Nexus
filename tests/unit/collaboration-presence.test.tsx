@@ -68,9 +68,9 @@ describe("Convex presence backend (Issue #315)", () => {
         return id;
       },
       patch: async (table: string, id: string, fields: Record<string, unknown>) => {
-        const existing = (mockDb as Record<string, Map<string, Record<string, unknown>>>)[
-          table
-        ].get(id);
+        const existing = (
+          mockDb as unknown as Record<string, Map<string, Record<string, unknown>>>
+        )[table].get(id);
         if (!existing) throw new Error("Not found");
         (mockDb as Record<string, Map<string, unknown>>)[table].set(id, {
           ...existing,
@@ -81,28 +81,42 @@ describe("Convex presence backend (Issue #315)", () => {
         (mockDb as Record<string, Map<string, unknown>>)[table].delete(id);
       },
       query: (table: string) => {
-        let filterFn: (item: PresenceRecord) => boolean = () => true;
         return {
-          withIndex: (_name: string, cb: (q: { eq: (field: string, val: unknown) => unknown }) => unknown) => {
-            const conditions: Array<[string, unknown]> = [];
+          withIndex: (
+            _name: string,
+            cb: (q: {
+              eq: (field: string, val: unknown) => unknown;
+              lt: (field: string, val: unknown) => unknown;
+            }) => unknown,
+          ) => {
+            const equalities: Array<[string, unknown]> = [];
+            const ranges: Array<[string, number]> = [];
             const q = {
               eq: (field: string, val: unknown) => {
-                conditions.push([field, val]);
+                equalities.push([field, val]);
+                return q;
+              },
+              lt: (field: string, val: unknown) => {
+                ranges.push([field, val as number]);
                 return q;
               },
             };
             cb(q);
-            filterFn = (item) =>
-              conditions.every(
-                ([f, v]) => (item as unknown as Record<string, unknown>)[f] === v,
+            const rows = Array.from(
+              (
+                mockDb as unknown as Record<string, Map<string, PresenceRecord>>
+              )[table].values(),
+            ).filter((item) => {
+              const record = item as unknown as Record<string, unknown>;
+              return (
+                equalities.every(([f, v]) => record[f] === v) &&
+                ranges.every(([f, v]) => (record[f] as number) < v)
               );
+            });
             return {
-              collect: async () =>
-                Array.from(
-                  (mockDb as Record<string, Map<string, PresenceRecord>>)[
-                    table
-                  ].values(),
-                ).filter(filterFn),
+              collect: async () => rows,
+              first: async () => rows[0] ?? null,
+              take: async (count: number) => rows.slice(0, count),
             };
           },
         };
@@ -253,6 +267,42 @@ describe("Convex presence backend (Issue #315)", () => {
         fileId: "file_a",
       });
       expect(mockDb.presence.size).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds expired-record cleanup per heartbeat instead of scanning the whole project", async () => {
+    const ctx = createCtx();
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(0);
+      const staleCount = 200;
+      for (let i = 0; i < staleCount; i += 1) {
+        const id = `pres_stale_${i}`;
+        mockDb.presence.set(id, {
+          _id: id,
+          projectId: "proj_1",
+          sessionId: `stale_${i}`,
+          userId: "user_owner",
+          displayName: "Alice",
+          color: "#3b82f6",
+          isEditing: false,
+          leaseExpiresAt: 0,
+          updatedAt: 0,
+        });
+      }
+
+      vi.setSystemTime(presenceModule.PRESENCE_LEASE_MS + 1);
+      await presenceModule.heartbeat.handler(ctx, {
+        projectId: "proj_1",
+        sessionId: "fresh_tab",
+      });
+
+      // Cleanup is batched: a single heartbeat sweeps a slice of the backlog
+      // rather than collecting every presence record in the project.
+      expect(mockDb.presence.size).toBeGreaterThan(1);
+      expect(mockDb.presence.size).toBeLessThan(staleCount);
     } finally {
       vi.useRealTimers();
     }
