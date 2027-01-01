@@ -17,6 +17,29 @@ export const useProject = (projectId: Id<"projects"> | null) => {
  */
 export const PROJECTS_PAGE_SIZE = 20;
 
+/**
+ * Convex full-text search tokenizes on whitespace and punctuation (case
+ * insensitive) and only enables prefix matching on the final search term.
+ * Mirror those semantics here so optimistic insertions agree with what the
+ * server returns for an active search query.
+ */
+export const matchesProjectSearch = (name: string, search: string): boolean => {
+  const tokens = name.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const searchTokens = search
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+
+  if (searchTokens.length === 0) return true;
+
+  return searchTokens.every((token, index) => {
+    const isFinalToken = index === searchTokens.length - 1;
+    return tokens.some((candidate) =>
+      isFinalToken ? candidate.startsWith(token) : candidate === token,
+    );
+  });
+};
+
 export const useProjects = () => {
   return useQuery(api.projects.get);
 };
@@ -68,14 +91,13 @@ export const useCreateProject = () => {
         const isFirstPage = queryArgs.paginationOpts?.cursor === null;
         const matchesSearch =
           !queryArgs.search ||
-          newProject.name
-            .toLowerCase()
-            .includes(queryArgs.search.toLowerCase());
+          matchesProjectSearch(newProject.name, queryArgs.search);
 
         if (isFirstPage && matchesSearch) {
           localStore.setQuery(api.projects.getPaginated, queryArgs, {
             ...value,
-            page: [newProject, ...value.page],
+            // Keep the optimistic first page within the declared page size.
+            page: [newProject, ...value.page].slice(0, PROJECTS_PAGE_SIZE),
           });
         }
       }

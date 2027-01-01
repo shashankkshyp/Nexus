@@ -144,6 +144,9 @@ export const getPaginated = query({
     const identity = await verifyAuth(ctx);
     const trimmedSearch = args.search?.trim();
 
+    // Search uses Convex full-text semantics: the query is tokenized on
+    // whitespace/punctuation (case insensitive) and every token must match,
+    // while only the final token is prefix matched for as-you-type search.
     if (trimmedSearch) {
       return await ctx.db
         .query("projects")
