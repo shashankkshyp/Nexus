@@ -66,7 +66,11 @@ export const Navbar = ({
       trimmedName = normalizeProjectName(name);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Invalid project name");
-      isCommittedRef.current = false;
+      if (!name.trim()) {
+        setIsRenaming(false);
+      } else {
+        isCommittedRef.current = false;
+      }
       return;
     }
     if (trimmedName === project.name) {
