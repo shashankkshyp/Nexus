@@ -89,4 +89,80 @@ describe("POST /api/quick-edit", () => {
     const data = await response.json();
     expect(data).toEqual({ error: "Instruction is required" });
   });
+
+  it("should return 400 for malformed JSON body", async () => {
+    mockUserId = "user_test_123";
+
+    const request = new Request("http://localhost:3000/api/quick-edit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{bad json",
+    });
+
+    const response = await POST(request);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "Invalid request body" });
+  });
+
+  it("should return 400 when fields are non-string types", async () => {
+    mockUserId = "user_test_123";
+
+    const cases = [
+      { selectedCode: 123, instruction: "make it 2" },
+      { selectedCode: "const x = 1;", fullCode: ["not a string"], instruction: "make it 2" },
+      { selectedCode: "const x = 1;", instruction: { text: "make it 2" } },
+    ];
+
+    for (const payload of cases) {
+      const request = new Request("http://localhost:3000/api/quick-edit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      const response = await POST(request);
+      expect(response.status).toBe(400);
+    }
+  });
+
+  it("should return 400 when selectedCode, fullCode, or instruction exceeds size limits", async () => {
+    mockUserId = "user_test_123";
+
+    const oversizedCases = [
+      { selectedCode: "a".repeat(50_001), instruction: "edit" },
+      { selectedCode: "const x = 1;", fullCode: "b".repeat(200_001), instruction: "edit" },
+      { selectedCode: "const x = 1;", instruction: "c".repeat(10_001) },
+    ];
+
+    for (const payload of oversizedCases) {
+      const request = new Request("http://localhost:3000/api/quick-edit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      const response = await POST(request);
+      expect(response.status).toBe(400);
+      const data = await response.json();
+      expect(data.error).toContain("exceeds maximum size limit");
+    }
+  });
+
+  it("should return 200 and editedCode for valid bounded payload", async () => {
+    mockUserId = "user_test_123";
+
+    const request = new Request("http://localhost:3000/api/quick-edit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        selectedCode: "const x = 1;",
+        fullCode: "export const x = 1;",
+        instruction: "change 1 to 2",
+      }),
+    });
+
+    const response = await POST(request);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ editedCode: "// mocked edited code" });
+  });
 });
