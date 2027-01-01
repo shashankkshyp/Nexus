@@ -156,7 +156,7 @@ export async function POST(request: Request) {
           expectedRepoId: project.exportRepoId,
           expectedBranch: project.exportRepoBranch,
           commitMessage: parsed.commitMessage,
-          githubToken,
+          userId,
         }
       : {
           projectId,
@@ -165,8 +165,7 @@ export async function POST(request: Request) {
           repoName: parsed.repoName!,
           visibility: parsed.visibility,
           description: parsed.description,
-          githubToken,
-          internalKey,
+          userId,
         };
 
   let event: Awaited<ReturnType<typeof inngest.send>>;
