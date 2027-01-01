@@ -117,6 +117,7 @@ export const getByProjectPaginated = query({
 export const getMessages = query({
   args: {
     conversationId: v.id("conversations"),
+    paginationOpts: paginationOptsValidator,
   },
   handler: async (ctx, args) => {
     const identity = await verifyAuth(ctx);
@@ -137,14 +138,15 @@ export const getMessages = query({
       .withIndex("by_conversation", (q) =>
         q.eq("conversationId", args.conversationId),
       )
-      .order("asc")
-      .collect();
+      .order("desc")
+      .paginate(args.paginationOpts);
   },
 });
 
 export const getExecutionEvents = query({
   args: {
     conversationId: v.id("conversations"),
+    paginationOpts: paginationOptsValidator,
   },
   handler: async (ctx, args) => {
     const identity = await verifyAuth(ctx);
@@ -164,8 +166,8 @@ export const getExecutionEvents = query({
       .withIndex("by_conversation", (q) =>
         q.eq("conversationId", args.conversationId),
       )
-      .order("asc")
-      .collect();
+      .order("desc")
+      .paginate(args.paginationOpts);
   },
 });
 

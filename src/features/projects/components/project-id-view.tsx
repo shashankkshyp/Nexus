@@ -88,6 +88,7 @@ export const ProjectIdView = ({
   const [activeView, setActiveView] = useState<"editor" | "preview">("editor");
   const [quickOpen, setQuickOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [searchMode, setSearchMode] = useState<"path" | "content">("path");
   const [prevProjectId, setPrevProjectId] = useState(projectId);
   const [isPending, startTransition] = useTransition();
@@ -443,6 +444,7 @@ export const ProjectIdView = ({
                     setSearchQuery(searchQuery.slice(5));
                   }
                 });
+                searchInputRef.current?.focus();
               }}
               className={cn(
                 "px-2 py-0.5 rounded font-medium transition-colors flex items-center gap-1",
@@ -460,6 +462,7 @@ export const ProjectIdView = ({
                 startTransition(() => {
                   setSearchMode("content");
                 });
+                searchInputRef.current?.focus();
               }}
               className={cn(
                 "px-2 py-0.5 rounded font-medium transition-colors flex items-center gap-1",
@@ -478,6 +481,8 @@ export const ProjectIdView = ({
         </div>
 
         <CommandInput
+          ref={searchInputRef}
+          data-dialog-autofocus=""
           placeholder={
             activeSearchMode === "content"
               ? "Search file contents..."

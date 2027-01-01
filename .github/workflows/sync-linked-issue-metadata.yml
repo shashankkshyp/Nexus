@@ -1,22 +1,77 @@
 name: Sync Linked Issue Metadata to PR
 
 on:
-  pull_request_target:
-    types: [opened, reopened]
+  workflow_run:
+    workflows:
+      - PR Open Relay
+    types:
+      - completed
 
 permissions:
-  issues: read
-  pull-requests: write
+  issues: write
+  pull-requests: read
 
 jobs:
   sync-linked-issue-metadata:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: linked-issue-metadata-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.id }}
+      cancel-in-progress: false
     steps:
       - name: Sync linked issue assignees and labels
         uses: actions/github-script@v7
         with:
           script: |
-            const body = context.payload.pull_request.body || '';
+            const run = context.payload.workflow_run;
+            const repositoryFullName = `${context.repo.owner}/${context.repo.repo}`.toLowerCase();
+            const sourceWorkflowPath = run.path?.split('@')[0];
+            if (run.name !== 'PR Open Relay' ||
+                sourceWorkflowPath !== '.github/workflows/pr-open-relay.yml' ||
+                run.event !== 'pull_request' ||
+                run.repository?.full_name?.toLowerCase() !== repositoryFullName ||
+                !run.head_branch ||
+                !run.head_repository?.full_name) {
+              core.warning('The workflow run is not a trusted PR Open Relay event.');
+              return;
+            }
+
+            const associatedPullRequests = run.pull_requests || [];
+            if (associatedPullRequests.length !== 1) {
+              core.warning(`Expected exactly one PR association, found ${associatedPullRequests.length}; skipping metadata sync.`);
+              return;
+            }
+
+            const association = associatedPullRequests[0];
+            const baseRepository = association.base?.repo?.full_name?.toLowerCase();
+            const headRepository = association.head?.repo?.full_name?.toLowerCase();
+            if (!Number.isSafeInteger(association.number) ||
+                baseRepository !== repositoryFullName ||
+                headRepository !== run.head_repository.full_name.toLowerCase() ||
+                association.head?.ref !== run.head_branch ||
+                typeof association.head?.sha !== 'string') {
+              core.warning('The relay PR association does not match its repository and head ref.');
+              return;
+            }
+
+            const { data: pullRequest } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: association.number
+            });
+            if (pullRequest.state !== 'open' ||
+                pullRequest.base?.repo?.full_name?.toLowerCase() !== repositoryFullName ||
+                pullRequest.head?.repo?.full_name?.toLowerCase() !== headRepository ||
+                pullRequest.head?.ref !== run.head_branch ||
+                pullRequest.head?.sha !== association.head.sha) {
+              core.warning('The associated pull request is no longer open or its head changed; skipping metadata sync.');
+              return;
+            }
+
+            const body = pullRequest.body || '';
             const references = new Map();
             const closingReference = /\b(?:closes?|fixes?|resolves?)\s+(?:([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+))?#(\d+)\b/gi;
 
@@ -35,7 +90,7 @@ jobs:
             }
 
             if (references.size === 0) {
-              core.info('No same-repository closing issue references found.');
+              core.info(`No same-repository closing issue references found for PR #${pullRequest.number}.`);
               return;
             }
 
@@ -70,12 +125,7 @@ jobs:
               }
             }
 
-            const pullRequestNumber = context.payload.pull_request.number;
-            const { data: pullRequest } = await github.rest.issues.get({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: pullRequestNumber
-            });
+            const pullRequestNumber = pullRequest.number;
 
             const existingAssignees = new Set(
               (pullRequest.assignees || []).map(assignee => assignee.login.toLowerCase())

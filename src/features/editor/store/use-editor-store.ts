@@ -344,7 +344,8 @@ export const useEditorStore = create<EditorStore>()((set, get) => ({
 
     const tabData = new Map(state.tabData);
     const current = tabData.get(fileId);
-    if (!current) return null;
+    // Wait for explicit conflict resolution before autosave can write.
+    if (!current || current.hasConflict) return null;
 
     const contentBeingSaved = current.buffer;
     tabData.set(fileId, {

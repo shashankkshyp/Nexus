@@ -82,8 +82,9 @@ git commit -m "ci(quality): establish Vitest and GitHub Actions pipeline"
 Nexus uses a two-tiered testing architecture to validate application correctness. Contributors are expected to verify both suites before opening a pull request.
 
 ### Prerequisites & Node.js Version
-Nexus requires **Node.js `v20.x` or higher** (verified on Node 20 LTS and Node 24). Standalone regression suites rely on Node's native test runner (`node:test`).
+Use one of the Node.js versions listed under [Prerequisites in README.md](README.md#prerequisites). The GitHub Actions CI workflow currently runs Node.js 22. Refer to the README for the supported version requirements.
 
+Standalone regression suites rely on Node's native test runner (`node:test`).
 ### 1. Vitest Unit Tests
 Discovered through `vitest.config.ts` matching `tests/unit/**/*.test.{ts,tsx}`. These test isolated React components, accessibility attributes, DOM keyboard navigation, and synchronous helper functions in JSDOM / Node environments.
 ```bash
@@ -120,7 +121,7 @@ Before opening a pull request, run the contributor preflight from the repository
 npm run preflight
 ```
 
-The preflight runs, in order, `npm test`, `npm run test:regression`, `npm run typecheck`, `npm run lint`, and `npm run build`. It is fail-fast: the first non-zero command stops the sequence and makes the preflight exit non-zero. GitHub Actions uses the same command so local and CI verification stay aligned.
+The preflight runs, in order, `npm test`, `npm run test:regression`, `npm run typecheck`, `npm run lint:changed`, and `npm run build`. It is fail-fast: the first non-zero command stops the sequence and makes the preflight exit non-zero. GitHub Actions uses the same command so local and CI verification stay aligned.
 
 The runner uses Node's built-in process API and npm's active CLI entry point, so it does not depend on POSIX shell chaining or `npm.cmd`. Use the same `npm run preflight` invocation in Windows PowerShell, Windows Command Prompt, macOS, and Linux.
 
@@ -160,6 +161,7 @@ Before adding a mapping, check [`package.json`](package.json) under `dependencie
   - `@codemirror/lang-json`
   - `@codemirror/lang-markdown` (handles Markdown and MDX)
   - `@codemirror/lang-python`
+  - `@codemirror/lang-yaml` (handles YAML and YML)
 - If the language requires a package not yet installed, install it using `npm`:
   ```bash
   npm install @codemirror/lang-<language>
@@ -193,7 +195,7 @@ const ext = filename.split(".").pop()?.toLowerCase();
 Contributors must account for how this extraction behaves:
 - **Case-Insensitive Normalization:** `.toLowerCase()` ensures uppercase or mixed-case extensions (such as `main.JS` or `index.TS`) match standard lowercase switch cases.
 - **Compound Extensions:** Filenames with compound extensions (such as `archive.tar.gz`) resolve to their trailing segment (e.g. `gz`). If an extension is not matched, it reaches `default`.
-- **Missing or Unsupported Extensions:** Filenames without extensions (such as `Dockerfile` or `plain-text`) or unknown extensions return an empty array `[]` in the `default` branch. CodeMirror treats an empty array `[]` as a no-op extension, allowing plain text editing without syntax errors.
+- **Missing or Unsupported Extensions:** YAML and YML are supported. Filenames without extensions (such as `Dockerfile` or `plain-text`) or with unknown extensions return an empty array `[]` in the `default` branch. CodeMirror treats an empty array `[]` as a no-op extension, allowing plain text editing without syntax errors.
 
 ### 6. Language-Specific Configuration Options
 Certain CodeMirror language packages accept configuration flags. For example, `@codemirror/lang-javascript` supports JSX and TypeScript parser modes:

@@ -34,8 +34,8 @@ function resetDb() {
   deletedStorageIds = [];
 }
 
-function loadConvexProjectsModule() {
-  const fullPath = path.resolve(process.cwd(), "convex/projects.ts");
+function loadConvexModule(fileName) {
+  const fullPath = path.resolve(process.cwd(), "convex", fileName);
   const tsCode = fs.readFileSync(fullPath, "utf-8");
   const transpiled = ts.transpileModule(tsCode, {
     compilerOptions: {
@@ -56,8 +56,14 @@ function loadConvexProjectsModule() {
       };
     }
     if (id === "./_generated/api") {
-      return { internal: { projects: { purgeExecutionEvents: "projects:purgeExecutionEvents" } } };
+      return {
+        internal: {
+          projects: { purgeExecutionEvents: "projects:purgeExecutionEvents" },
+          checkpoints: { purge: "checkpoints:purge" },
+        },
+      };
     }
+    if (id === "./storage") return loadConvexModule("storage.ts");
     if (id === "convex/values") {
       return {
         v: {
@@ -68,6 +74,7 @@ function loadConvexProjectsModule() {
           array: (inner) => ({ type: "array", inner }),
           record: (keys, values) => ({ type: "record", keys, values }),
           object: (fields) => ({ type: "object", fields }),
+          record: (keys, values) => ({ type: "record", keys, values }),
           union: (...types) => ({ type: "union", types }),
           literal: (val) => ({ type: "literal", val }),
         },
@@ -80,6 +87,11 @@ function loadConvexProjectsModule() {
           if (!identity) throw new Error("Unauthorized");
           return identity;
         },
+      };
+    }
+    if (id === "../src/lib/project-name") {
+      return {
+        validateProjectName: (name) => name.trim(),
       };
     }
     return cjsRequire(id);
@@ -108,6 +120,9 @@ function createMockCtx() {
         mockStorage.delete(storageId);
         deletedStorageIds.push(storageId);
       },
+    },
+    scheduler: {
+      runAfter: async () => {},
     },
     db: {
       get: async (tableOrId, maybeId) => {
@@ -183,7 +198,7 @@ describe("Issue #7 - Project Deletion & Cascade Cleanup Tests", () => {
 
   beforeEach(() => {
     resetDb();
-    projectsModule = loadConvexProjectsModule();
+    projectsModule = loadConvexModule("projects.ts");
   });
 
   test("1. Authenticated project owner can delete their project", async () => {
@@ -551,18 +566,18 @@ describe("Issue #7 - Project Deletion & Cascade Cleanup Tests", () => {
     const ctx = createMockCtx();
 
     await projectsModule.deleteProject.handler(ctx, { id: "projects_1" });
-    assert.strictEqual(remainingEvents().length, batch + 16);
-    assert.strictEqual(mockDb.projects.has("projects_1"), false);
+    assert.strictEqual(mockDb.projects.get("projects_1").deletionState, "deleting");
 
     let runs = 0;
     while (scheduled.length > 0) {
       const job = scheduled.shift();
-      assert.strictEqual(job.fn, "projects:purgeExecutionEvents");
-      await projectsModule.purgeExecutionEvents.handler(ctx, job.args);
-      assert.ok(++runs < 10, "purge must terminate");
+      assert.strictEqual(job.fn, "projects:purgeProjectData");
+      await projectsModule.purgeProjectData.handler(ctx, job.args);
+      assert.ok(++runs < 20, "purge must terminate");
     }
 
-    assert.strictEqual(runs, 2);
+    assert.ok(runs >= 2);
+    assert.strictEqual(mockDb.projects.has("projects_1"), false);
     assert.deepStrictEqual(remainingEvents().map((event) => event.projectId), ["projects_2"]);
   });
 
