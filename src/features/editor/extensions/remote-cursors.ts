@@ -32,9 +32,11 @@ export const lineColToOffset = (
   line: number,
   column: number,
 ): number => {
-  const clampedLine = Math.max(1, Math.min(line, doc.lines));
+  const safeLine = Number.isFinite(line) ? Math.trunc(line) : 1;
+  const safeColumn = Number.isFinite(column) ? Math.trunc(column) : 1;
+  const clampedLine = Math.max(1, Math.min(safeLine, doc.lines));
   const lineInfo = doc.line(clampedLine);
-  const clampedOffset = Math.max(0, Math.min(column - 1, lineInfo.length));
+  const clampedOffset = Math.max(0, Math.min(safeColumn - 1, lineInfo.length));
   return lineInfo.from + clampedOffset;
 };
 
