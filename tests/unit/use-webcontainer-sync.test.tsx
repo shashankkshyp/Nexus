@@ -15,7 +15,7 @@ vi.mock("@webcontainer/api", () => ({
 }));
 
 vi.mock("@/features/projects/hooks/use-files", () => ({
-  useFiles: () => mocks.files,
+  usePreviewFiles: () => mocks.files,
 }));
 
 import { useWebContainer } from "@/features/preview/hooks/use-webcontainer";
@@ -123,6 +123,12 @@ describe("useWebContainer file-sync recovery (Issue #117)", () => {
   });
 
   it("keeps the queue alive after a failed write and retries from the last successful snapshot", async () => {
+    const initialFetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(new Uint8Array([1, 2, 255])),
+    );
+    mocks.files = [folder, sourceFile("initial content"), assetFolder(), {
+      ...assetFile(""), content: undefined, storageId: "storage-initial", storageUrl: "https://example.com/initial",
+    }];
     const { result, rerender, unmount } = renderHook(() =>
       useWebContainer({
         projectId: "project-1" as never,
@@ -142,6 +148,10 @@ describe("useWebContainer file-sync recovery (Issue #117)", () => {
       expect(result.current.status).toBe("running");
       expect(result.current.isSyncing).toBe(false);
     });
+    expect(container.fs.writeFile).toHaveBeenCalledWith("assets/logo.svg", new Uint8Array([1, 2, 255]));
+    expect(initialFetch).toHaveBeenCalledWith("https://example.com/initial");
+    container.fs.writeFile.mockClear();
+    initialFetch.mockRestore();
 
     container.fs.writeFile.mockRejectedValueOnce(
       new Error("EACCES: raw runtime filesystem details")
@@ -211,6 +221,24 @@ describe("useWebContainer file-sync recovery (Issue #117)", () => {
     // The failure was handled inside the queue; the hook remains healthy.
     expect(result.current.status).toBe("running");
     expect(result.current.error).toBeNull();
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(new Uint8Array([0, 255, 42])),
+    );
+    const binary = {
+      ...assetFile(""), content: undefined, storageId: "storage-1", storageUrl: "https://example.com/asset",
+    };
+    mocks.files = [folder, sourceFile("recovered update"), assetFolder(), binary];
+    rerender();
+    await waitFor(() => {
+      expect(container.fs.writeFile).toHaveBeenCalledWith("assets/logo.svg", new Uint8Array([0, 255, 42]));
+      expect(result.current.isSyncing).toBe(false);
+    });
+    expect(fetchMock).toHaveBeenCalledWith("https://example.com/asset");
+
+    mocks.files = [folder, sourceFile("recovered update"), assetFolder()];
+    rerender();
+    await waitFor(() => expect(container.fs.rm).toHaveBeenCalledWith("assets/logo.svg", { recursive: true }));
 
     unmount();
   });

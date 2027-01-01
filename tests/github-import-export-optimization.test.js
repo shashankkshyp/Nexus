@@ -36,6 +36,9 @@ function loadTsModule(relPath) {
     if (id === "./utils") {
       return loadTsModule("src/features/projects/inngest/utils.ts");
     }
+    if (id.endsWith("convex/fileNames")) {
+      return loadTsModule("convex/fileNames.ts");
+    }
     return cjsRequire(id);
   };
 
@@ -380,6 +383,15 @@ describe("Issue #8 - GitHub Import & Export Optimization & Progress Tests", () =
 
       const file = files[2];
       assert.strictEqual(getFullPath(file), "src/components/Button.tsx");
+    });
+
+    test("13. Linked repository branch resolution falls back to main when missing", () => {
+      const { resolveDefaultBranch, getBranchRef } = exportModule;
+      assert.strictEqual(resolveDefaultBranch("develop"), "develop");
+      assert.strictEqual(resolveDefaultBranch(undefined), "main");
+      assert.strictEqual(resolveDefaultBranch(""), "main");
+      assert.strictEqual(getBranchRef("develop"), "heads/develop");
+      assert.strictEqual(getBranchRef("refs/heads/main"), "heads/main");
     });
   });
 });
