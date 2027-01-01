@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { verifyAuth } from "./auth";
+import { normalizeProjectName } from "../src/lib/project-name";
 
 // Bounded batch sizes keep every deletion transaction well inside Convex limits.
 export const MESSAGE_BATCH_SIZE = 200;
@@ -266,7 +267,7 @@ export const create = mutation({
     const identity = await verifyAuth(ctx);
 
     const projectId = await ctx.db.insert("projects", {
-      name: args.name,
+      name: normalizeProjectName(args.name),
       ownerId: identity.subject,
       updatedAt: Date.now(),
     });
@@ -341,7 +342,7 @@ export const rename = mutation({
       throw new Error("Unauthorized access to this project");
 
     await ctx.db.patch("projects", args.id, {
-      name: args.name,
+      name: normalizeProjectName(args.name),
       updatedAt: Date.now(),
     });
   },

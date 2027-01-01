@@ -78,58 +78,34 @@ export async function POST(request: Request) {
   const limited = await enforceAiRateLimit(userId, "chat");
   if (limited) return limited;
 
-  const processingMessages = await convex.query(
-    api.system.getProcessingMessages,
+  const executionId = `exec-${crypto.randomUUID()}`;
+
+  const { assistantMessageId, cancelledMessages } = await convex.mutation(
+    api.system.sendMessageWithReplacement,
+
     {
       internalKey,
+      conversationId: conversationId as Id<"conversations">,
       projectId,
+      content: message,
+      executionId,
     },
   );
 
-  if (processingMessages.length > 0) {
+  // Notify any replaced Inngest runs after Convex has atomically cancelled them.
+  if (cancelledMessages.length > 0) {
     await Promise.all(
-      processingMessages.map(async (msg) => {
-        await inngest.send({
+      cancelledMessages.map((msg) =>
+        inngest.send({
           name: "message/cancel",
           data: {
-            messageId: msg._id,
+            messageId: msg.messageId,
+            ...(msg.executionId ? { executionId: msg.executionId } : {}),
           },
-        });
-
-        await convex.mutation(api.system.updateMessageStatus, {
-          internalKey,
-          messageId: msg._id,
-          status: "cancelled",
-        });
-
-        await convex.mutation(api.system.recordExecutionEnd, {
-          internalKey,
-          conversationId: msg.conversationId,
-          messageId: msg._id,
-          executionId: `exec-${msg._id}`,
-          status: "cancelled",
-          summary: "Request cancelled by user",
-        });
-      }),
+        }),
+      ),
     );
   }
-
-  await convex.mutation(api.system.createMessage, {
-    internalKey,
-    conversationId: conversationId as Id<"conversations">,
-    projectId,
-    role: "user",
-    content: message,
-  });
-
-  const assistantMessageId = await convex.mutation(api.system.createMessage, {
-    internalKey,
-    conversationId: conversationId as Id<"conversations">,
-    projectId,
-    role: "assistant",
-    content: "",
-    status: "processing",
-  });
 
   const event = await inngest.send({
     name: "message/sent",
@@ -138,6 +114,7 @@ export async function POST(request: Request) {
       conversationId,
       projectId,
       message,
+      executionId,
     },
   });
 
@@ -145,5 +122,6 @@ export async function POST(request: Request) {
     success: true,
     eventId: event.ids[0],
     messageId: assistantMessageId,
+    executionId,
   });
 }

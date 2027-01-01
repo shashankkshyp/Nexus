@@ -20,12 +20,16 @@ export const CATEGORY_LABELS = [
 export const MAINTAINER_REVIEWER = 'shashankkshyp';
 export const MAX_OPEN_CLAIMED_ISSUES = 5;
 const CLOSING_REFERENCE_REGEX =
-  /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+(?:([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)#)?(\d+)\b/gi;
+  /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+(?:([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+))?#(\d+)\b/gi;
 
 // Use a fresh matcher for each scan so a prior global-regexp operation cannot
 // carry a non-zero lastIndex into the next independent text parse.
-function closingReferenceMatches(text) {
-  return text.matchAll(new RegExp(CLOSING_REFERENCE_REGEX.source, CLOSING_REFERENCE_REGEX.flags));
+function* closingReferenceMatches(text) {
+  const matcher = new RegExp(CLOSING_REFERENCE_REGEX.source, CLOSING_REFERENCE_REGEX.flags);
+  let match;
+  while ((match = matcher.exec(text)) !== null) {
+    yield match;
+  }
 }
 
 export const ISSUE_INSTRUCTIONS_MARKER = 'Welcome to Nexus | SWoC 2027!';
