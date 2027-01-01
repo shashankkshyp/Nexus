@@ -177,4 +177,47 @@ export default defineSchema({
     .index("by_project", ["projectId"])
     .index("by_execution", ["executionId"])
     .index("by_tool_execution", ["toolExecutionId"]),
+
+  // Persisted metadata for resumable data migrations (kept separate from app records).
+  migrations: defineTable({
+    migrationId: v.string(),
+    order: v.number(),
+    description: v.string(),
+    required: v.boolean(),
+    dryRun: v.boolean(),
+    status: v.union(
+      v.literal("pending"),
+      v.literal("running"),
+      v.literal("completed"),
+      v.literal("failed"),
+    ),
+    cursor: v.optional(v.string()),
+    processedCount: v.number(),
+    updatedCount: v.number(),
+    skippedCount: v.number(),
+    failedCount: v.number(),
+    batchSize: v.number(),
+    batchesCompleted: v.number(),
+    attempts: v.number(),
+    lastError: v.optional(v.string()),
+    startedAt: v.optional(v.number()),
+    completedAt: v.optional(v.number()),
+    updatedAt: v.number(),
+  })
+    .index("by_migration_id", ["migrationId"])
+    .index("by_order", ["order"]),
+
+  // Bounded dry-run and failure log entries per migration.
+  migrationLogs: defineTable({
+    migrationId: v.string(),
+    level: v.union(
+      v.literal("info"),
+      v.literal("warn"),
+      v.literal("error"),
+    ),
+    dryRun: v.boolean(),
+    message: v.string(),
+    recordId: v.optional(v.string()),
+    createdAt: v.number(),
+  }).index("by_migration_id", ["migrationId"]),
 });

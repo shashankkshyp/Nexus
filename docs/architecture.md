@@ -18,6 +18,7 @@ Nexus is structured into distinct, decoupled execution layers:
    - Cloud-native real-time database maintaining projects, hierarchical files, conversation messages, and execution traces.
    - Enforces user identity using Clerk JWT tokens on client-initiated queries/mutations.
    - Exposes internal system mutations for privileged server-to-server operations guarded by `NEXUS_CONVEX_INTERNAL_KEY`.
+   - Uses a resumable, batched migration and backfill framework in [`convex/migrations.ts`](../convex/migrations.ts) (metadata stored separately in `migrations` and `migrationLogs` tables). See the [Convex Migrations and Backfills Guide](migrations.md) for lifecycle, dry-run, deployment order, and rollback conventions.
 
 3. **Background Job Orchestration (Inngest):**
    - Durable, event-driven workflow engine that executes long-running asynchronous tasks (AI assistant agent iterations, GitHub repository imports, and batched file exports).
