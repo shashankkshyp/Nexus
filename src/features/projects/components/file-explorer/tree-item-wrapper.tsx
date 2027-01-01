@@ -103,9 +103,6 @@ export const TreeItemWrapper = ({
           className="text-sm"
         >
           Delete Permanently
-          <ContextMenuShortcut>
-            ⌘Backspace
-          </ContextMenuShortcut>
         </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
