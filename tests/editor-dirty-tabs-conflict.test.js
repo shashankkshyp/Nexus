@@ -696,4 +696,62 @@ describe("Issue #264 - Three-Way Merge for Remote File Conflicts", () => {
     assert.equal(tabData?.hasConflict, true);
     assert.equal(tabData?.remoteContent, "remote edits");
   });
+
+  test("7. resolveConflictMerge preserves the conflict state and remote revision while overlaps remain", () => {
+    const store = useEditorStore.getState();
+    const base = ["one", "two", "three"].join("\n");
+    const local = ["one", "LOCAL", "three"].join("\n");
+    const remote = ["one", "REMOTE", "three"].join("\n");
+
+    store.openFile(projectId, file1, { pinned: true, initialContent: base, updatedAt: 100 });
+    store.updateBuffer(projectId, file1, local);
+    store.handleRemoteUpdate(projectId, file1, remote, 200);
+
+    // Applying the merge surfaces the markers but cannot auto-resolve, so it
+    // must not report success (which would trigger a save).
+    assert.equal(store.resolveConflictMerge(projectId, file1), false);
+
+    const tabData = store.getTabData(projectId, file1);
+    // The banner and remote revision must survive so the user can still reconcile.
+    assert.equal(tabData?.hasConflict, true);
+    assert.equal(tabData?.remoteContent, remote);
+    assert.equal(tabData?.remoteUpdatedAt, 200);
+    assert.equal(tabData?.mergeConflictCount, 1);
+    // The markers are surfaced in the buffer for the user to resolve.
+    assert.ok(tabData?.buffer.includes("<<<<<<< Local"));
+    assert.ok(tabData?.buffer.includes("======="));
+    assert.ok(tabData?.buffer.includes(">>>>>>> Remote"));
+  });
+
+  test("8. The conflict clears only after the markers are removed and the resolved content is saved", () => {
+    const store = useEditorStore.getState();
+    const base = ["one", "two", "three"].join("\n");
+    const local = ["one", "LOCAL", "three"].join("\n");
+    const remote = ["one", "REMOTE", "three"].join("\n");
+    const resolved = ["one", "RESOLVED", "three"].join("\n");
+
+    store.openFile(projectId, file1, { pinned: true, initialContent: base, updatedAt: 100 });
+    store.updateBuffer(projectId, file1, local);
+    store.handleRemoteUpdate(projectId, file1, remote, 200);
+    store.resolveConflictMerge(projectId, file1);
+
+    // Still unresolved immediately after applying the conflicting merge.
+    assert.equal(store.getTabData(projectId, file1)?.hasConflict, true);
+
+    // The user edits the buffer to remove the markers; the banner stays until a save.
+    store.updateBuffer(projectId, file1, resolved);
+    assert.equal(store.getTabData(projectId, file1)?.hasConflict, true);
+
+    // The resolved, marker-free content is persisted.
+    const contentBeingSaved = store.markSavingStart(projectId, file1);
+    assert.equal(contentBeingSaved, resolved);
+    store.markSavingSuccess(projectId, file1, contentBeingSaved, 300);
+
+    const tabData = store.getTabData(projectId, file1);
+    assert.equal(tabData?.hasConflict, false);
+    assert.equal(tabData?.remoteContent, null);
+    assert.equal(tabData?.mergedContent, null);
+    assert.equal(tabData?.mergeConflictCount, 0);
+    assert.equal(tabData?.buffer, resolved);
+  });
 });
