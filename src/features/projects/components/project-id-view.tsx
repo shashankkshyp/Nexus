@@ -340,29 +340,31 @@ export const ProjectIdView = ({
         </div>
       ) : (
         <>
-                <nav role="tablist" aria-label="Project views" className="h-8.75 flex items-center bg-sidebar border-b">
-                  <Tab
-                    label="Code"
-                    isActive={activeView === "editor"}
-                    onClick={() => setActiveView("editor")}
-                    tabRef={(el) => {
-                      editorTabRef.current = el;
-                    }}
-                    onKeyDown={(e) => handleKeyDown(e, "editor")}
-                  />
-                  <Tab
-                    label="Preview"
-                    isActive={activeView === "preview"}
-                    onClick={() => setActiveView("preview")}
-                    tabRef={(el) => {
-                      previewTabRef.current = el;
-                    }}
-                    onKeyDown={(e) => handleKeyDown(e, "preview")}
-                  />
+                <div className="h-8.75 flex items-center bg-sidebar border-b">
+                  <div role="tablist" aria-label="Project views" className="flex h-full">
+                    <Tab
+                      label="Code"
+                      isActive={activeView === "editor"}
+                      onClick={() => setActiveView("editor")}
+                      tabRef={(el) => {
+                        editorTabRef.current = el;
+                      }}
+                      onKeyDown={(e) => handleKeyDown(e, "editor")}
+                    />
+                    <Tab
+                      label="Preview"
+                      isActive={activeView === "preview"}
+                      onClick={() => setActiveView("preview")}
+                      tabRef={(el) => {
+                        previewTabRef.current = el;
+                      }}
+                      onKeyDown={(e) => handleKeyDown(e, "preview")}
+                    />
+                  </div>
                   <div className="flex-1 flex justify-end h-full">
                     <ExportPopover projectId={projectId} />
                   </div>
-                </nav>
+                </div>
                 <div className="flex-1 relative">
                   <div
                     className={cn(
