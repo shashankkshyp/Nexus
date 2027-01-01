@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 
 import { mutation, query } from "./_generated/server";
+import { getFileNameError } from "./fileNames";
 
 const validateInternalKey = (key: string) => {
   const internalKey = process.env.NEXUS_CONVEX_INTERNAL_KEY;
@@ -35,6 +36,87 @@ export const getProjectById = query({
   },
 });
 
+export type MessageStatus = "processing" | "completed" | "cancelled";
+
+export type MessageMutationSkipReason =
+  | "message_not_found"
+  | "stale_execution"
+  | "missing_execution_id"
+  | "cancelled"
+  | "already_completed"
+  | "stale_stream_chunk";
+
+export interface MessageGuardResult {
+  allowed: boolean;
+  reason?: MessageMutationSkipReason;
+}
+
+export const evaluateMessageStatusTransition = (
+  current: {
+    executionId?: string;
+    status?: MessageStatus;
+  },
+  next: {
+    executionId?: string;
+    status: MessageStatus;
+  },
+): MessageGuardResult => {
+  if (next.executionId !== undefined) {
+    if (current.executionId && current.executionId !== next.executionId) {
+      return { allowed: false, reason: "stale_execution" };
+    }
+  } else if (current.executionId !== undefined && next.status !== "cancelled") {
+    return { allowed: false, reason: "missing_execution_id" };
+  }
+
+  // Terminal state protection: never overwrite completed or cancelled messages.
+  if (current.status === "cancelled" && next.status !== "cancelled") {
+    return { allowed: false, reason: "cancelled" };
+  }
+
+  if (current.status === "completed" && next.status !== "completed") {
+    return { allowed: false, reason: "already_completed" };
+  }
+
+  return { allowed: true };
+};
+
+export const evaluateMessageContentWrite = (
+  current: {
+    executionId?: string;
+    status?: MessageStatus;
+    content: string;
+  },
+  next: {
+    executionId?: string;
+    content: string;
+    isStream: boolean;
+  },
+): MessageGuardResult => {
+  if (next.executionId !== undefined) {
+    if (current.executionId && current.executionId !== next.executionId) {
+      return { allowed: false, reason: "stale_execution" };
+    }
+  } else if (current.executionId !== undefined) {
+    return { allowed: false, reason: "missing_execution_id" };
+  }
+
+  if (current.status === "cancelled") {
+    return { allowed: false, reason: "cancelled" };
+  }
+
+  if (current.status === "completed") {
+    return { allowed: false, reason: "already_completed" };
+  }
+
+  // Prevent out-of-order streaming chunks from truncating newer content.
+  if (next.isStream && current.content.length > next.content.length) {
+    return { allowed: false, reason: "stale_stream_chunk" };
+  }
+
+  return { allowed: true };
+};
+
 export const createMessage = mutation({
   args: {
     internalKey: v.string(),
@@ -42,6 +124,7 @@ export const createMessage = mutation({
     projectId: v.id("projects"),
     role: v.union(v.literal("user"), v.literal("assistant")),
     content: v.string(),
+    executionId: v.optional(v.string()),
     status: v.optional(
       v.union(
         v.literal("processing"),
@@ -58,6 +141,7 @@ export const createMessage = mutation({
       projectId: args.projectId,
       role: args.role,
       content: args.content,
+      executionId: args.executionId,
       status: args.status,
     });
 
@@ -69,27 +153,232 @@ export const createMessage = mutation({
   },
 });
 
+export const cancelProcessingMessages = mutation({
+  args: {
+    internalKey: v.string(),
+    projectId: v.id("projects"),
+    summary: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    validateInternalKey(args.internalKey);
+
+    const processingMessages = await ctx.db
+      .query("messages")
+      .withIndex("by_project_status", (q) =>
+        q.eq("projectId", args.projectId).eq("status", "processing"),
+      )
+      .collect();
+
+    if (processingMessages.length === 0) {
+      return { cancelled: [] as { messageId: typeof processingMessages[number]["_id"]; conversationId: typeof processingMessages[number]["conversationId"]; executionId?: string }[] };
+    }
+
+    const now = Date.now();
+    const summary = args.summary ?? "Request cancelled by user";
+    const cancelled: {
+      messageId: (typeof processingMessages)[number]["_id"];
+      conversationId: (typeof processingMessages)[number]["conversationId"];
+      executionId?: string;
+    }[] = [];
+
+    for (const msg of processingMessages) {
+      const execId = msg.executionId ?? `exec-${msg._id}`;
+
+      await ctx.db.patch("messages", msg._id, {
+        status: "cancelled" as const,
+      });
+
+      const runningEvents = await ctx.db
+        .query("executionEvents")
+        .withIndex("by_execution", (q) => q.eq("executionId", execId))
+        .filter((q) => q.eq(q.field("status"), "running"))
+        .collect();
+
+      for (const runEvt of runningEvents) {
+        await ctx.db.patch("executionEvents", runEvt._id, {
+          status: "cancelled" as const,
+          completedAt: now,
+          error: "Cancelled by user",
+        });
+      }
+
+      const existingCancel = await ctx.db
+        .query("executionEvents")
+        .withIndex("by_execution", (q) => q.eq("executionId", execId))
+        .filter((q) => q.eq(q.field("eventType"), "execution_cancel"))
+        .first();
+
+      if (!existingCancel) {
+        await ctx.db.insert("executionEvents", {
+          conversationId: msg.conversationId,
+          projectId: msg.projectId,
+          messageId: msg._id,
+          executionId: execId,
+          iteration: 0,
+          eventType: "execution_cancel",
+          status: "cancelled",
+          startedAt: now,
+          completedAt: now,
+          summary,
+        });
+      }
+
+      cancelled.push({
+        messageId: msg._id,
+        conversationId: msg.conversationId,
+        executionId: execId,
+      });
+    }
+
+    return { cancelled };
+  },
+});
+
+export const sendMessageWithReplacement = mutation({
+  args: {
+    internalKey: v.string(),
+    conversationId: v.id("conversations"),
+    projectId: v.id("projects"),
+    content: v.string(),
+    executionId: v.string(),
+  },
+  handler: async (ctx, args) => {
+    validateInternalKey(args.internalKey);
+
+    const now = Date.now();
+    const processingMessages = await ctx.db
+      .query("messages")
+      .withIndex("by_project_status", (q) =>
+        q.eq("projectId", args.projectId).eq("status", "processing"),
+      )
+      .collect();
+
+    const cancelledMessages: {
+      messageId: (typeof processingMessages)[number]["_id"];
+      conversationId: (typeof processingMessages)[number]["conversationId"];
+      executionId?: string;
+    }[] = [];
+
+    // Atomically cancel any active run for this project before creating the new run.
+    for (const msg of processingMessages) {
+      const prevExecId = msg.executionId ?? `exec-${msg._id}`;
+
+      await ctx.db.patch("messages", msg._id, {
+        status: "cancelled" as const,
+      });
+
+      const runningEvents = await ctx.db
+        .query("executionEvents")
+        .withIndex("by_execution", (q) => q.eq("executionId", prevExecId))
+        .filter((q) => q.eq(q.field("status"), "running"))
+        .collect();
+
+      for (const runEvt of runningEvents) {
+        await ctx.db.patch("executionEvents", runEvt._id, {
+          status: "cancelled" as const,
+          completedAt: now,
+          error: "Cancelled by user",
+        });
+      }
+
+      const existingCancel = await ctx.db
+        .query("executionEvents")
+        .withIndex("by_execution", (q) => q.eq("executionId", prevExecId))
+        .filter((q) => q.eq(q.field("eventType"), "execution_cancel"))
+        .first();
+
+      if (!existingCancel) {
+        await ctx.db.insert("executionEvents", {
+          conversationId: msg.conversationId,
+          projectId: msg.projectId,
+          messageId: msg._id,
+          executionId: prevExecId,
+          iteration: 0,
+          eventType: "execution_cancel",
+          status: "cancelled",
+          startedAt: now,
+          completedAt: now,
+          summary: "Request cancelled by user",
+        });
+      }
+
+      cancelledMessages.push({
+        messageId: msg._id,
+        conversationId: msg.conversationId,
+        executionId: prevExecId,
+      });
+    }
+
+    const userMessageId = await ctx.db.insert("messages", {
+      conversationId: args.conversationId,
+      projectId: args.projectId,
+      role: "user",
+      content: args.content,
+    });
+
+    const assistantMessageId = await ctx.db.insert("messages", {
+      conversationId: args.conversationId,
+      projectId: args.projectId,
+      role: "assistant",
+      content: "",
+      executionId: args.executionId,
+      status: "processing",
+    });
+
+    await ctx.db.patch(args.conversationId, {
+      updatedAt: now,
+    });
+
+    return {
+      userMessageId,
+      assistantMessageId,
+      executionId: args.executionId,
+      cancelledMessages,
+    };
+  },
+});
+
 export const updateMessageContent = mutation({
   args: {
     internalKey: v.string(),
     messageId: v.id("messages"),
+    executionId: v.optional(v.string()),
     content: v.string(),
   },
   handler: async (ctx, args) => {
     validateInternalKey(args.internalKey);
 
     const message = await ctx.db.get("messages", args.messageId);
-    if (!message) return;
+    if (!message) {
+      return {
+        updated: false,
+        reason: "message_not_found" as MessageMutationSkipReason,
+      };
+    }
 
-    // Prevent overwriting a terminal state
-    if (message.status === "cancelled") {
-      return;
+    const guard = evaluateMessageContentWrite(
+      {
+        executionId: message.executionId,
+        status: message.status,
+        content: message.content,
+      },
+      {
+        executionId: args.executionId,
+        content: args.content,
+        isStream: false,
+      },
+    );
+
+    if (!guard.allowed) {
+      return { updated: false, reason: guard.reason };
     }
 
     await ctx.db.patch(args.messageId, {
       content: args.content,
       status: "completed" as const,
     });
+
+    return { updated: true };
   },
 });
 
@@ -97,17 +386,35 @@ export const updateMessageStreamContent = mutation({
   args: {
     internalKey: v.string(),
     messageId: v.id("messages"),
+    executionId: v.optional(v.string()),
     content: v.string(),
   },
   handler: async (ctx, args) => {
     validateInternalKey(args.internalKey);
 
     const message = await ctx.db.get("messages", args.messageId);
-    if (!message) return;
+    if (!message) {
+      return {
+        updated: false,
+        reason: "message_not_found" as MessageMutationSkipReason,
+      };
+    }
 
-    // Do not stream into cancelled or already completed message
-    if (message.status === "cancelled" || message.status === "completed") {
-      return;
+    const guard = evaluateMessageContentWrite(
+      {
+        executionId: message.executionId,
+        status: message.status,
+        content: message.content,
+      },
+      {
+        executionId: args.executionId,
+        content: args.content,
+        isStream: true,
+      },
+    );
+
+    if (!guard.allowed) {
+      return { updated: false, reason: guard.reason };
     }
 
     await ctx.db.patch(args.messageId, {
@@ -115,6 +422,8 @@ export const updateMessageStreamContent = mutation({
       // Keep status as processing while streaming
       status: "processing" as const,
     });
+
+    return { updated: true };
   },
 });
 
@@ -122,6 +431,7 @@ export const updateMessageStatus = mutation({
   args: {
     internalKey: v.string(),
     messageId: v.id("messages"),
+    executionId: v.optional(v.string()),
     status: v.union(
       v.literal("processing"),
       v.literal("completed"),
@@ -132,16 +442,45 @@ export const updateMessageStatus = mutation({
     validateInternalKey(args.internalKey);
 
     const message = await ctx.db.get("messages", args.messageId);
-    if (!message) return;
+    if (!message) {
+      return {
+        updated: false,
+        reason: "message_not_found" as MessageMutationSkipReason,
+      };
+    }
 
-    // Terminal state protection: if already cancelled, ignore stale transitions
-    if (message.status === "cancelled" && args.status !== "cancelled") {
-      return;
+    const guard = evaluateMessageStatusTransition(
+      {
+        executionId: message.executionId,
+        status: message.status,
+      },
+      {
+        executionId: args.executionId,
+        status: args.status,
+      },
+    );
+
+    if (!guard.allowed) {
+      return { updated: false, reason: guard.reason };
     }
 
     await ctx.db.patch(args.messageId, {
       status: args.status,
     });
+
+    return { updated: true };
+  },
+});
+
+export const getMessageById = query({
+  args: {
+    internalKey: v.string(),
+    messageId: v.id("messages"),
+  },
+  handler: async (ctx, args) => {
+    validateInternalKey(args.internalKey);
+
+    return await ctx.db.get("messages", args.messageId);
   },
 });
 
@@ -268,6 +607,10 @@ export const createFile = mutation({
   handler: async (ctx, args) => {
     validateInternalKey(args.internalKey);
 
+    const nameError = getFileNameError(args.name);
+
+    if (nameError) throw new Error(nameError);
+
     const files = await ctx.db
       .query("files")
       .withIndex("by_project_parent", (q) =>
@@ -317,9 +660,16 @@ export const createFiles = mutation({
       )
       .collect();
 
-    const results: { name: string; fileId: string; error?: string }[] = [];
+    const results: { name: string; fileId?: string; error?: string }[] = [];
 
     for (const file of args.files) {
+      const nameError = getFileNameError(file.name);
+
+      if (nameError) {
+        results.push({ name: file.name, error: nameError });
+        continue;
+      }
+
       const existing = existingFiles.find(
         (f) => f.name === file.name,
       );
@@ -359,6 +709,10 @@ export const createFolder = mutation({
   },
   handler: async (ctx, args) => {
     validateInternalKey(args.internalKey);
+
+    const nameError = getFileNameError(args.name);
+
+    if (nameError) throw new Error(nameError);
 
     const files = await ctx.db
       .query("files")
@@ -401,6 +755,10 @@ export const renameFile = mutation({
     if (!file) {
       throw new Error("File not found");
     }
+
+    const nameError = getFileNameError(args.newName);
+
+    if (nameError) throw new Error(nameError);
 
     const siblings = await ctx.db
       .query("files")
@@ -520,6 +878,10 @@ export const createBinaryFile = mutation({
   handler: async (ctx, args) => {
     validateInternalKey(args.internalKey);
 
+    const nameError = getFileNameError(args.name);
+
+    if (nameError) throw new Error(nameError);
+
     const files = await ctx.db
       .query("files")
       .withIndex("by_project_parent", (q) =>
@@ -615,10 +977,225 @@ export const updateImportProgress = mutation({
   },
 });
 
+const exportPhaseValidator = v.union(
+  v.literal("initializing"),
+  v.literal("validating_repo"),
+  v.literal("creating_blobs"),
+  v.literal("creating_tree"),
+  v.literal("creating_commit"),
+  v.literal("updating_ref"),
+  v.literal("completed"),
+  v.literal("failed"),
+  v.literal("cancelled"),
+);
+
+export type ExportStatus = "exporting" | "completed" | "failed" | "cancelled";
+export type ExportProgressStatus =
+  | "pending"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export type ExportMutationSkipReason =
+  | "project_not_found"
+  | "stale_run"
+  | "missing_run_id"
+  | "duplicate_run"
+  | "cancelled"
+  | "already_completed"
+  | "already_failed"
+  | "stale_progress";
+
+export interface ExportGuardResult {
+  allowed: boolean;
+  reason?: ExportMutationSkipReason;
+}
+
+export const evaluateExportStatusTransition = (
+  current: {
+    exportRunId?: string;
+    exportStatus?: ExportStatus;
+  },
+  next: {
+    exportRunId?: string;
+    status?: ExportStatus;
+  },
+): ExportGuardResult => {
+  // Explicit reset clears export state unconditionally.
+  if (next.status === undefined) {
+    return { allowed: true };
+  }
+
+  // Enforce run ID matching whenever a run ID is supplied or already tracked.
+  if (next.exportRunId !== undefined) {
+    if (!current.exportRunId || current.exportRunId !== next.exportRunId) {
+      return { allowed: false, reason: "stale_run" };
+    }
+  } else if (current.exportRunId !== undefined && next.status !== "cancelled") {
+    return { allowed: false, reason: "missing_run_id" };
+  }
+
+  // Terminal state protection: never let stale or duplicate events clobber terminal states.
+  if (current.exportStatus === "completed") {
+    return { allowed: false, reason: "already_completed" };
+  }
+
+  if (current.exportStatus === "cancelled" && next.status !== "cancelled") {
+    return { allowed: false, reason: "cancelled" };
+  }
+
+  if (current.exportStatus === "failed" && next.status === "exporting") {
+    return { allowed: false, reason: "already_failed" };
+  }
+
+  return { allowed: true };
+};
+
+export const evaluateExportProgressUpdate = (
+  current: {
+    exportRunId?: string;
+    exportStatus?: ExportStatus;
+    exportProgress?: {
+      exportRunId?: string;
+      processedFiles: number;
+    };
+  },
+  next: {
+    exportRunId?: string;
+    progress: {
+      status: ExportProgressStatus;
+      processedFiles: number;
+    };
+  },
+): ExportGuardResult => {
+  if (next.exportRunId !== undefined) {
+    if (!current.exportRunId || current.exportRunId !== next.exportRunId) {
+      return { allowed: false, reason: "stale_run" };
+    }
+  } else if (current.exportRunId !== undefined) {
+    return { allowed: false, reason: "missing_run_id" };
+  }
+
+  if (
+    current.exportStatus === "completed" &&
+    next.progress.status !== "completed"
+  ) {
+    return { allowed: false, reason: "already_completed" };
+  }
+
+  if (
+    current.exportStatus === "cancelled" &&
+    next.progress.status !== "cancelled"
+  ) {
+    return { allowed: false, reason: "cancelled" };
+  }
+
+  if (
+    current.exportStatus === "failed" &&
+    next.progress.status === "running"
+  ) {
+    return { allowed: false, reason: "already_failed" };
+  }
+
+  // Prevent backwards progression within the same run.
+  if (
+    current.exportProgress &&
+    current.exportProgress.exportRunId === next.exportRunId &&
+    current.exportProgress.processedFiles > next.progress.processedFiles &&
+    next.progress.status === "running"
+  ) {
+    return { allowed: false, reason: "stale_progress" };
+  }
+
+  return { allowed: true };
+};
+
+export const startExportRun = mutation({
+  args: {
+    internalKey: v.string(),
+    projectId: v.id("projects"),
+    exportRunId: v.string(),
+    mode: v.optional(v.union(v.literal("create"), v.literal("sync"))),
+  },
+  handler: async (ctx, args) => {
+    validateInternalKey(args.internalKey);
+
+    const project = await ctx.db.get("projects", args.projectId);
+    if (!project) {
+      return {
+        started: false,
+        reason: "project_not_found" as ExportMutationSkipReason,
+      };
+    }
+
+    // Reject duplicate delivery of the same run ID once it has already been recorded.
+    if (project.exportRunId === args.exportRunId) {
+      if (project.exportStatus === "completed") {
+        return {
+          started: false,
+          reason: "already_completed" as ExportMutationSkipReason,
+        };
+      }
+      if (project.exportStatus === "cancelled") {
+        return {
+          started: false,
+          reason: "cancelled" as ExportMutationSkipReason,
+        };
+      }
+      if (project.exportStatus === "failed") {
+        return {
+          started: false,
+          reason: "already_failed" as ExportMutationSkipReason,
+        };
+      }
+      return {
+        started: false,
+        reason: "duplicate_run" as ExportMutationSkipReason,
+        exportRunId: args.exportRunId,
+      };
+    }
+
+    const mode = args.mode ?? "create";
+    const now = Date.now();
+    await ctx.db.patch("projects", args.projectId, {
+      exportRunId: args.exportRunId,
+      exportStatus: "exporting",
+      exportMode: mode,
+      ...(mode === "create"
+        ? {
+            exportRepoUrl: undefined,
+            exportRepoOwner: undefined,
+            exportRepoName: undefined,
+            exportRepoId: undefined,
+            exportRepoBranch: undefined,
+          }
+        : {}),
+      exportProgress: {
+        exportRunId: args.exportRunId,
+        status: "pending",
+        phase: "initializing",
+        totalFiles: 0,
+        processedFiles: 0,
+        successfulFiles: 0,
+        failedFiles: 0,
+        skippedFiles: 0,
+        currentBatch: 0,
+        totalBatches: 0,
+        updatedAt: now,
+      },
+      updatedAt: now,
+    });
+
+    return { started: true, exportRunId: args.exportRunId };
+  },
+});
+
 export const updateExportStatus = mutation({
   args: {
     internalKey: v.string(),
     projectId: v.id("projects"),
+    exportRunId: v.optional(v.string()),
     status: v.optional(
       v.union(
         v.literal("exporting"),
@@ -628,15 +1205,88 @@ export const updateExportStatus = mutation({
       ),
     ),
     repoUrl: v.optional(v.string()),
+    repoOwner: v.optional(v.string()),
+    repoName: v.optional(v.string()),
+    repoId: v.optional(v.number()),
+    repoBranch: v.optional(v.string()),
+    unlinkRepo: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     validateInternalKey(args.internalKey);
 
+    const project = await ctx.db.get("projects", args.projectId);
+    if (!project) {
+      return {
+        updated: false,
+        reason: "project_not_found" as ExportMutationSkipReason,
+      };
+    }
+
+    const guard = evaluateExportStatusTransition(
+      {
+        exportRunId: project.exportRunId,
+        exportStatus: project.exportStatus,
+      },
+      {
+        exportRunId: args.exportRunId,
+        status: args.status,
+      },
+    );
+
+    if (!guard.allowed) {
+      return { updated: false, reason: guard.reason };
+    }
+
+    const now = Date.now();
+
+    // Reset clears run/progress metadata so prior in-flight runs are invalidated,
+    // while preserving linked repository metadata unless unlinkRepo is explicitly set.
+    if (args.status === undefined) {
+      await ctx.db.patch("projects", args.projectId, {
+        exportRunId: undefined,
+        exportStatus: undefined,
+        exportMode: undefined,
+        exportProgress: undefined,
+        ...(args.unlinkRepo
+          ? {
+              exportRepoUrl: undefined,
+              exportRepoOwner: undefined,
+              exportRepoName: undefined,
+              exportRepoId: undefined,
+              exportRepoBranch: undefined,
+            }
+          : {}),
+        updatedAt: now,
+      });
+      return { updated: true };
+    }
+
+    // Keep exportProgress synchronized when cancelling an active run.
+    const nextProgress =
+      args.status === "cancelled" && project.exportProgress
+        ? {
+            ...project.exportProgress,
+            status: "cancelled" as const,
+            phase: "cancelled" as const,
+            retryable: true,
+            updatedAt: now,
+          }
+        : project.exportProgress;
+
     await ctx.db.patch("projects", args.projectId, {
       exportStatus: args.status,
-      exportRepoUrl: args.repoUrl,
-      updatedAt: Date.now(),
+      ...(args.repoUrl !== undefined ? { exportRepoUrl: args.repoUrl } : {}),
+      ...(args.repoOwner !== undefined ? { exportRepoOwner: args.repoOwner } : {}),
+      ...(args.repoName !== undefined ? { exportRepoName: args.repoName } : {}),
+      ...(args.repoId !== undefined ? { exportRepoId: args.repoId } : {}),
+      ...(args.repoBranch !== undefined ? { exportRepoBranch: args.repoBranch } : {}),
+      ...(args.status === "cancelled" && nextProgress
+        ? { exportProgress: nextProgress }
+        : {}),
+      updatedAt: now,
     });
+
+    return { updated: true };
   },
 });
 
@@ -644,7 +1294,9 @@ export const updateExportProgress = mutation({
   args: {
     internalKey: v.string(),
     projectId: v.id("projects"),
+    exportRunId: v.optional(v.string()),
     progress: v.object({
+      exportRunId: v.optional(v.string()),
       status: v.union(
         v.literal("pending"),
         v.literal("running"),
@@ -652,6 +1304,10 @@ export const updateExportProgress = mutation({
         v.literal("failed"),
         v.literal("cancelled"),
       ),
+      phase: v.optional(exportPhaseValidator),
+      treeSha: v.optional(v.string()),
+      commitSha: v.optional(v.string()),
+      retryable: v.optional(v.boolean()),
       totalFiles: v.number(),
       processedFiles: v.number(),
       successfulFiles: v.number(),
@@ -666,25 +1322,45 @@ export const updateExportProgress = mutation({
     validateInternalKey(args.internalKey);
 
     const project = await ctx.db.get("projects", args.projectId);
-    if (!project) return;
+    if (!project) {
+      return {
+        updated: false,
+        reason: "project_not_found" as ExportMutationSkipReason,
+      };
+    }
 
-    // Prevent backwards progression if an older retry attempts to overwrite forward progress
-    if (
-      project.exportProgress &&
-      project.exportProgress.processedFiles > args.progress.processedFiles &&
-      args.progress.status === "running"
-    ) {
-      return;
+    const effectiveRunId = args.exportRunId ?? args.progress.exportRunId;
+
+    const guard = evaluateExportProgressUpdate(
+      {
+        exportRunId: project.exportRunId,
+        exportStatus: project.exportStatus,
+        exportProgress: project.exportProgress,
+      },
+      {
+        exportRunId: effectiveRunId,
+        progress: {
+          status: args.progress.status,
+          processedFiles: args.progress.processedFiles,
+        },
+      },
+    );
+
+    if (!guard.allowed) {
+      return { updated: false, reason: guard.reason };
     }
 
     const now = Date.now();
     await ctx.db.patch("projects", args.projectId, {
       exportProgress: {
         ...args.progress,
+        exportRunId: effectiveRunId,
         updatedAt: now,
       },
       updatedAt: now,
     });
+
+    return { updated: true };
   },
 });
 
@@ -774,7 +1450,17 @@ export const recordExecutionStart = mutation({
     validateInternalKey(args.internalKey);
 
     const message = await ctx.db.get("messages", args.messageId);
-    if (!message || message.status === "cancelled") return;
+    if (
+      !message ||
+      message.status === "cancelled" ||
+      message.status === "completed"
+    ) {
+      return;
+    }
+
+    if (message.executionId && message.executionId !== args.executionId) {
+      return;
+    }
 
     // Idempotency check: see if execution_start already exists
     const existing = await ctx.db
@@ -816,7 +1502,17 @@ export const recordToolStart = mutation({
     validateInternalKey(args.internalKey);
 
     const message = await ctx.db.get("messages", args.messageId);
-    if (!message || message.status === "cancelled") return;
+    if (
+      !message ||
+      message.status === "cancelled" ||
+      message.status === "completed"
+    ) {
+      return;
+    }
+
+    if (message.executionId && message.executionId !== args.executionId) {
+      return;
+    }
 
     // Verify conversation matches message
     if (message.conversationId !== args.conversationId) {
@@ -865,7 +1561,13 @@ export const recordToolComplete = mutation({
     validateInternalKey(args.internalKey);
 
     const message = await ctx.db.get("messages", args.messageId);
-    if (!message || message.status === "cancelled") return;
+    if (
+      !message ||
+      message.status === "cancelled" ||
+      message.status === "completed"
+    ) {
+      return;
+    }
 
     const event = await ctx.db
       .query("executionEvents")
@@ -902,7 +1604,13 @@ export const recordToolFail = mutation({
     validateInternalKey(args.internalKey);
 
     const message = await ctx.db.get("messages", args.messageId);
-    if (!message || message.status === "cancelled") return;
+    if (
+      !message ||
+      message.status === "cancelled" ||
+      message.status === "completed"
+    ) {
+      return;
+    }
 
     const event = await ctx.db
       .query("executionEvents")
@@ -944,10 +1652,34 @@ export const recordExecutionEnd = mutation({
     const message = await ctx.db.get("messages", args.messageId);
     if (!message) return;
 
-    // If cancelled already, do not overwrite terminal cancelled status with completed/failed
+    // Reject stale execution endings from superseded runs.
+    if (message.executionId && message.executionId !== args.executionId) {
+      return;
+    }
+
+    // If already terminal, do not overwrite with a conflicting terminal status.
     if (message.status === "cancelled" && args.status !== "cancelled") {
       return;
     }
+
+    if (message.status === "completed" && args.status !== "completed") {
+      return;
+    }
+
+    const terminalEventType =
+      args.status === "cancelled"
+        ? "execution_cancel"
+        : args.status === "failed"
+          ? "execution_fail"
+          : "execution_complete";
+
+    const existingTerminal = await ctx.db
+      .query("executionEvents")
+      .withIndex("by_execution", (q) => q.eq("executionId", args.executionId))
+      .filter((q) => q.eq(q.field("eventType"), terminalEventType))
+      .first();
+
+    if (existingTerminal) return existingTerminal._id;
 
     // Mark any running tool events for this execution as cancelled/completed/failed
     const runningEvents = await ctx.db

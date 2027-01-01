@@ -22,6 +22,10 @@ vi.mock("ai", () => ({
   },
 }));
 
+vi.mock("@/lib/ai-rate-limit", () => ({
+  enforceAiRateLimit: vi.fn(async () => null),
+}));
+
 import { POST, suggestionRequestSchema } from "@/app/api/suggestion/route";
 
 describe("POST /api/suggestion", () => {

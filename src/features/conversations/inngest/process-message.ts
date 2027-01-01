@@ -19,12 +19,44 @@ import { createRenameFileTool } from './tools/rename-file';
 import { createDeleteFilesTool } from './tools/delete-files';
 import { createScrapeUrlsTool } from './tools/scrape-urls';
 import { ToolExecutionContext } from './tools/types';
+import { createStreamBatcher } from './stream-batcher';
 
 interface MessageEvent {
   messageId: Id<"messages">;
   conversationId: Id<"conversations">;
   projectId: Id<"projects">;
   message: string;
+  executionId?: string;
+}
+
+type ActiveMessageRunCheck =
+  | { active: true }
+  | {
+      active: false;
+      reason:
+        | "message_not_found"
+        | "stale_execution"
+        | "cancelled"
+        | "already_completed";
+    };
+
+export const checkMessageRunActive = (
+  message: { executionId?: string; status?: string } | null | undefined,
+  executionId: string,
+): ActiveMessageRunCheck => {
+  if (!message) {
+    return { active: false, reason: "message_not_found" };
+  }
+  if (message.executionId && message.executionId !== executionId) {
+    return { active: false, reason: "stale_execution" };
+  }
+  if (message.status === "cancelled") {
+    return { active: false, reason: "cancelled" };
+  }
+  if (message.status === "completed") {
+    return { active: false, reason: "already_completed" };
+  }
+  return { active: true };
 };
 
 export const processMessage = inngest.createFunction(
@@ -33,28 +65,41 @@ export const processMessage = inngest.createFunction(
     cancelOn: [
       {
         event: "message/cancel",
-        if: "event.data.messageId == async.data.messageId",
+        if: "event.data.messageId == async.data.messageId && (async.data.executionId == null || event.data.executionId == async.data.executionId)",
       },
     ],
     onFailure: async ({ event, step }) => {
-      const { messageId, conversationId } = event.data.event.data as MessageEvent;
+      const {
+        messageId,
+        conversationId,
+        executionId: eventExecutionId,
+      } = event.data.event.data as MessageEvent;
+      const executionId = eventExecutionId ?? `exec-${messageId}`;
       const internalKey = process.env.NEXUS_CONVEX_INTERNAL_KEY;
 
-      // Update the message with error content
+      // Update the message with error content (guarded by executionId and terminal status)
       if (internalKey) {
         await step.run("update-message-on-failure", async () => {
-          await convex.mutation(api.system.updateMessageContent, {
-            internalKey,
-            messageId,
-            content:
-              "My apologies, I encountered an error while processing your request. Let me know if you need anything else!",
-          });
+          const updateResult = await convex.mutation(
+            api.system.updateMessageContent,
+            {
+              internalKey,
+              messageId,
+              executionId,
+              content:
+                "My apologies, I encountered an error while processing your request. Let me know if you need anything else!",
+            },
+          );
+
+          if (!updateResult?.updated) {
+            return;
+          }
 
           await convex.mutation(api.system.recordExecutionEnd, {
             internalKey,
             conversationId,
             messageId,
-            executionId: `exec-${messageId}`,
+            executionId,
             status: "failed",
             error: "Process message failure handler triggered",
           });
@@ -66,21 +111,52 @@ export const processMessage = inngest.createFunction(
     event: "message/sent",
   },
   async ({ event, step }) => {
-    const { 
-      messageId, 
+    const {
+      messageId,
       conversationId,
       projectId,
-      message
+      message,
+      executionId: eventExecutionId,
     } = event.data as MessageEvent;
 
+    const executionId = eventExecutionId ?? `exec-${messageId}`;
     const internalKey = process.env.NEXUS_CONVEX_INTERNAL_KEY; 
 
     if (!internalKey) {
       throw new NonRetriableError("NEXUS_CONVEX_INTERNAL_KEY is not configured");
     }
 
+    const verifyActiveMessageRun = async (
+      stepName: string,
+    ): Promise<ActiveMessageRunCheck> => {
+      return await step.run(stepName, async () => {
+        const msg = await convex.query(api.system.getMessageById, {
+          internalKey,
+          messageId,
+        });
+        return checkMessageRunActive(msg, executionId);
+      });
+    };
+
+    const skippedResult = (reason: string) => ({
+      success: false,
+      skipped: true,
+      reason,
+      messageId,
+      conversationId,
+      executionId,
+    });
+
     // TODO: Check if this is needed
     await step.sleep("wait-for-db-sync", "1s");
+
+    // Guard before doing any work: reject cancelled, completed, or superseded deliveries harmlessly
+    const initialCheck = await verifyActiveMessageRun(
+      "verify-message-active-start",
+    );
+    if (!initialCheck.active) {
+      return skippedResult(initialCheck.reason);
+    }
 
     const conversation = await step.run("get-conversation", async () => {
       return await convex.query(api.system.getConversationById, {
@@ -159,8 +235,7 @@ export const processMessage = inngest.createFunction(
       }
     }
 
-    // Stable executionId derived from messageId so that function retries stay on the same execution
-    const executionId = `exec-${messageId}`;
+    // Reuse event executionId (or fall back to deterministic id for legacy events)
     let currentIteration = 0;
     const toolCallCounters = new Map<string, number>();
 
@@ -178,6 +253,13 @@ export const processMessage = inngest.createFunction(
         return count;
       },
     };
+
+    const beforeStartCheck = await verifyActiveMessageRun(
+      "verify-message-active-before-execution",
+    );
+    if (!beforeStartCheck.active) {
+      return skippedResult(beforeStartCheck.reason);
+    }
 
     // Record execution start
     await step.run("record-execution-start", async () => {
@@ -242,32 +324,50 @@ export const processMessage = inngest.createFunction(
       }
     });
 
-    // Track streamed text content
-    let streamedContent = "";
+    let streamingStopped = false;
+
+    const stream = createStreamBatcher(
+      async (content) => {
+        if (streamingStopped) return;
+        const streamResult = await convex.mutation(
+          api.system.updateMessageStreamContent,
+          {
+            internalKey,
+            messageId,
+            executionId,
+            content,
+          },
+        );
+        if (
+          streamResult &&
+          !streamResult.updated &&
+          streamResult.reason !== "stale_stream_chunk"
+        ) {
+          streamingStopped = true;
+        }
+      },
+      (error) => console.warn("[Streaming] Failed to update stream batch", error),
+    );
 
     // Run the agent with streaming enabled
     const result = await network.run(message, {
       streaming: {
         simulateChunking: true,
         publish: async (evt) => {
-          if (evt.event === "text.delta") {
+          if (evt.event === "text.delta" && !streamingStopped) {
             const delta = evt.data?.delta as string | undefined;
             if (delta) {
-              streamedContent += delta;
-              try {
-                await convex.mutation(api.system.updateMessageStreamContent, {
-                  internalKey,
-                  messageId,
-                  content: streamedContent,
-                });
-              } catch (streamErr) {
-                console.warn("[Streaming] Failed to update stream chunk", streamErr);
-              }
+              stream.append(delta);
             }
           }
         },
       },
+    }).catch(async (error: unknown) => {
+      await stream.close();
+      throw error;
     });
+
+    const streamedContent = await stream.close();
 
     // Extract the assistant's text response from the last agent result
     const lastResult = result.state.results.at(-1);
@@ -289,13 +389,28 @@ export const processMessage = inngest.createFunction(
       }
     }
 
+    const beforeCompleteCheck = await verifyActiveMessageRun(
+      "verify-message-active-before-complete",
+    );
+    if (!beforeCompleteCheck.active) {
+      return skippedResult(beforeCompleteCheck.reason);
+    }
+
     // Update the assistant message with the final response (sets status to completed)
     await step.run("update-assistant-message", async () => {
-      await convex.mutation(api.system.updateMessageContent, {
-        internalKey,
-        messageId,
-        content: assistantResponse,
-      });
+      const updateResult = await convex.mutation(
+        api.system.updateMessageContent,
+        {
+          internalKey,
+          messageId,
+          executionId,
+          content: assistantResponse,
+        },
+      );
+
+      if (!updateResult?.updated) {
+        return;
+      }
 
       await convex.mutation(api.system.recordExecutionEnd, {
         internalKey,
@@ -307,6 +422,6 @@ export const processMessage = inngest.createFunction(
       });
     });
 
-    return { success: true, messageId, conversationId };
+    return { success: true, messageId, conversationId, executionId };
   }
 );
