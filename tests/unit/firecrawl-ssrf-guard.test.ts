@@ -9,7 +9,7 @@ const { mockLookup, mockScrape, mockGenerateText } = vi.hoisted(() => ({
 vi.mock("node:dns/promises", () => ({ lookup: mockLookup }));
 
 vi.mock("@/lib/firecrawl", () => ({
-  firecrawl: { scrape: mockScrape },
+  getFirecrawl: () => ({ scrape: mockScrape }),
 }));
 
 vi.mock("@clerk/nextjs/server", () => ({
