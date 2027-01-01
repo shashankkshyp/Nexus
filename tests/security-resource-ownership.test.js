@@ -73,6 +73,9 @@ function loadRouteModule(relPath) {
         },
       };
     }
+    if (id === "@/lib/ai-rate-limit") {
+      return { enforceAiRateLimit: async () => null };
+    }
     if (id === "@/inngest/client") {
       return {
         inngest: {

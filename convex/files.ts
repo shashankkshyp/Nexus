@@ -2,6 +2,7 @@ import { v } from "convex/values";
 
 import { mutation, query } from "./_generated/server";
 import { verifyAuth } from "./auth";
+import { getFileNameError } from "./fileNames";
 import { Doc, Id } from "./_generated/dataModel";
 
 export const getFiles = query({
@@ -20,6 +21,23 @@ export const getFiles = query({
       .query("files")
       .withIndex("by_project", (q) => q.eq("projectId", args.projectId))
       .collect();
+  },
+});
+
+// Preview downloads use storage URLs only after checking project ownership.
+export const getPreviewFiles = query({
+  args: { projectId: v.id("projects") },
+  handler: async (ctx, args) => {
+    const identity = await verifyAuth(ctx);
+    const project = await ctx.db.get("projects", args.projectId);
+    if (!project) throw new Error("Project not found");
+    if (project.ownerId !== identity.subject) throw new Error("Unauthorized to access this project");
+    const files = await ctx.db.query("files")
+      .withIndex("by_project", (q) => q.eq("projectId", args.projectId)).collect();
+    return await Promise.all(files.map(async (file) => ({
+      ...file,
+      storageUrl: file.storageId ? await ctx.storage.getUrl(file.storageId) : null,
+    })));
   },
 });
 
@@ -124,6 +142,10 @@ export const createFile = mutation({
     if (project.ownerId !== identity.subject)
       throw new Error("Unauthorized to access this project");
 
+    const nameError = getFileNameError(args.name);
+
+    if (nameError) throw new Error(nameError);
+
     const files = await ctx.db
       .query("files")
       .withIndex("by_project_parent", (q) =>
@@ -169,6 +191,10 @@ export const createFolder = mutation({
 
     if (project.ownerId !== identity.subject)
       throw new Error("Unauthorized to access this project");
+
+    const nameError = getFileNameError(args.name);
+
+    if (nameError) throw new Error(nameError);
 
     const files = await ctx.db
       .query("files")
@@ -217,6 +243,10 @@ export const renameFile = mutation({
 
     if (project.ownerId !== identity.subject)
       throw new Error("Unauthorized to access this project");
+
+    const nameError = getFileNameError(args.newName);
+
+    if (nameError) throw new Error(nameError);
 
     const siblings = await ctx.db
       .query("files")

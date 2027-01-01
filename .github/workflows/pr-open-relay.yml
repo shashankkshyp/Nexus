@@ -1,0 +1,17 @@
+name: PR Open Relay
+
+on:
+  pull_request:
+    types:
+      - opened
+      - reopened
+
+permissions:
+  contents: none
+
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Record pull request event
+        run: echo "A read-only pull request open event was received."
