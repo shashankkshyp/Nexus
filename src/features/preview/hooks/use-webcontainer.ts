@@ -15,7 +15,8 @@ import {
   markDependencyCacheValid,
 } from "@/features/preview/utils/dependency-cache";
 import { parseCommand } from "@/features/preview/utils/command-parser";
-import { useFiles } from "@/features/projects/hooks/use-files";
+import { PreviewSyncError, writeBinaryFiles } from "@/features/preview/utils/binary-files";
+import { usePreviewFiles } from "@/features/projects/hooks/use-files";
 
 import { Id } from "../../../../convex/_generated/dataModel";
 
@@ -64,13 +65,6 @@ interface UseWebContainerProps {
 }
 
 
-class PreviewSyncError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "PreviewSyncError";
-  }
-}
-
 const hasFileSystemErrorCode = (error: unknown, code: string): boolean => {
   if (error && typeof error === "object" && "code" in error) {
     if (error.code === code) return true;
@@ -104,6 +98,7 @@ export const useWebContainer = ({
   const hasStartedRef = useRef(false);
   const previousSnapshotRef = useRef<FileTreeSnapshot>({
     files: new Map(),
+    binaryFiles: new Map(),
     directories: new Set(),
   });
   const syncQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -142,7 +137,7 @@ export const useWebContainer = ({
       teardownWebContainer();
       containerRef.current = null;
       hasStartedRef.current = false;
-      previousSnapshotRef.current = { files: new Map(), directories: new Set() };
+      previousSnapshotRef.current = { files: new Map(), binaryFiles: new Map(), directories: new Set() };
       syncQueueRef.current = Promise.resolve();
       syncSequenceRef.current += 1;
       activeSyncCountRef.current = 0;
@@ -162,7 +157,15 @@ export const useWebContainer = ({
   });
 
   // Fetch files from Convex (auto-updates on changes)
-  const files = useFiles(projectId);
+  const files = usePreviewFiles(projectId);
+  const filesRef = useRef(files);
+  const [readyProjectId, setReadyProjectId] = useState<Id<"projects"> | null>(null);
+  useEffect(() => {
+    filesRef.current = files;
+    // Latch readiness so later file updates do not restart the running process.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (files?.length) setReadyProjectId(projectId);
+  }, [files, projectId]);
 
   // Append data safely to terminal output
   const appendOutput = useCallback((data: string) => {
@@ -200,7 +203,7 @@ export const useWebContainer = ({
 
   // Initial boot and mount
   useEffect(() => {
-    if (!enabled || !files || files.length === 0 || hasStartedRef.current) {
+    if (!enabled || readyProjectId !== projectId || hasStartedRef.current) {
       return;
     }
 
@@ -221,12 +224,25 @@ export const useWebContainer = ({
         if (!isMounted) return;
         containerRef.current = container;
 
-        const fileTree = buildFileTree(files);
+        const initialFiles = filesRef.current;
+        if (!initialFiles) return;
+        const fileTree = buildFileTree(initialFiles);
         await container.mount(fileTree);
         if (!isMounted) return;
 
+        const snapshot = extractFileTreeSnapshot(initialFiles);
+        await writeBinaryFiles(
+          Array.from(snapshot.binaryFiles, ([path, storageId]) => ({ path, storageId })),
+          initialFiles,
+          (path, bytes) => {
+            if (!isMounted) throw new Error("Preview stopped");
+            return container.fs.writeFile(path, bytes);
+          },
+        );
+        if (!isMounted) return;
+
         // Initialize snapshot of mounted files and directories to prevent redundant re-syncs
-        previousSnapshotRef.current = extractFileTreeSnapshot(files);
+        previousSnapshotRef.current = snapshot;
 
         const unsubscribeServerReady = container.on("server-ready", (_port, url) => {
           if (!isMounted) return;
@@ -383,6 +399,7 @@ export const useWebContainer = ({
 
       } catch (err) {
         if (!isMounted) return;
+        if (err instanceof PreviewSyncError) setSyncError(err.message);
         setError(err instanceof Error ? err.message : "Unknown error");
         setStatus("error");
       }
@@ -412,7 +429,7 @@ export const useWebContainer = ({
   }, [
     projectId,
     enabled,
-    files,
+    readyProjectId,
     restartKey,
     settings?.devCommand,
     settings?.installCommand,
@@ -439,32 +456,7 @@ export const useWebContainer = ({
         const currentSnapshot = extractFileTreeSnapshot(files);
         const prevSnapshot = previousSnapshotRef.current;
 
-        // The mounted snapshot is the baseline; no filesystem mutations are
-        // needed on the first running pass.
-        if (
-          prevSnapshot.files.size === 0 &&
-          prevSnapshot.directories.size === 0
-        ) {
-          previousSnapshotRef.current = currentSnapshot;
-          if (currentSyncSeq >= syncSequenceRef.current) {
-            setSyncError(null);
-          }
-          return;
-        }
-
         const diff = computeFileTreeDiff(prevSnapshot, currentSnapshot);
-
-        // Create directories before files. Recursive mkdir is idempotent for
-        // existing directories; other failures mean the preview cannot sync.
-        for (const dir of diff.directoriesToCreate) {
-          try {
-            await container.fs.mkdir(dir, { recursive: true });
-          } catch {
-            throw new PreviewSyncError(
-              `Couldn't create the folder "${dir}" in the preview.`
-            );
-          }
-        }
 
         // Missing paths can already have been removed by an earlier queued
         // update; ignore only ENOENT and surface every other deletion failure.
@@ -489,6 +481,14 @@ export const useWebContainer = ({
                 `Couldn't remove the folder "${dirPath}" from the preview.`
               );
             }
+          }
+        }
+
+        for (const dir of diff.directoriesToCreate) {
+          try {
+            await container.fs.mkdir(dir, { recursive: true });
+          } catch {
+            throw new PreviewSyncError(`Couldn't create the folder "${dir}" in the preview.`);
           }
         }
 
@@ -518,11 +518,16 @@ export const useWebContainer = ({
           }
         }
 
-        if (isEffectActive) {
+        await writeBinaryFiles(diff.binaryFilesToWrite, files, (path, bytes) => {
+          if (containerRef.current !== container) throw new Error("Preview stopped");
+          return container.fs.writeFile(path, bytes);
+        });
+
+        if (containerRef.current === container) {
           // Do not advance on partial failure: future updates must retry every
           // change that was not confirmed as synchronized.
           previousSnapshotRef.current = currentSnapshot;
-          if (currentSyncSeq >= syncSequenceRef.current) {
+          if (isEffectActive && currentSyncSeq >= syncSequenceRef.current) {
             setSyncError(null);
           }
         }
@@ -548,6 +553,10 @@ export const useWebContainer = ({
   // Reset when disabled
   useEffect(() => {
     if (!enabled) {
+      if (containerRef.current) {
+        teardownWebContainer();
+        containerRef.current = null;
+      }
       if (shellInputWriterRef.current) {
         shellInputWriterRef.current.releaseLock();
         shellInputWriterRef.current = null;
@@ -565,13 +574,13 @@ export const useWebContainer = ({
         installProcessRef.current = null;
       }
       hasStartedRef.current = false;
-      previousSnapshotRef.current = { files: new Map(), directories: new Set() };
+      previousSnapshotRef.current = { files: new Map(), binaryFiles: new Map(), directories: new Set() };
       syncQueueRef.current = Promise.resolve();
       syncSequenceRef.current += 1;
       activeSyncCountRef.current = 0;
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setIsSyncing(false);
       setSyncError(null);
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       setStatus("idle");
       setPreviewUrl(null);
       setError(null);
@@ -605,7 +614,7 @@ export const useWebContainer = ({
     }
 
     hasStartedRef.current = false;
-    previousSnapshotRef.current = { files: new Map(), directories: new Set() };
+    previousSnapshotRef.current = { files: new Map(), binaryFiles: new Map(), directories: new Set() };
     syncQueueRef.current = Promise.resolve();
     syncSequenceRef.current += 1;
     activeSyncCountRef.current = 0;

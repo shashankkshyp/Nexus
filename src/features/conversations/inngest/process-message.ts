@@ -19,6 +19,7 @@ import { createRenameFileTool } from './tools/rename-file';
 import { createDeleteFilesTool } from './tools/delete-files';
 import { createScrapeUrlsTool } from './tools/scrape-urls';
 import { ToolExecutionContext } from './tools/types';
+import { createStreamBatcher } from './stream-batcher';
 
 interface MessageEvent {
   messageId: Id<"messages">;
@@ -323,9 +324,30 @@ export const processMessage = inngest.createFunction(
       }
     });
 
-    // Track streamed text content
-    let streamedContent = "";
     let streamingStopped = false;
+
+    const stream = createStreamBatcher(
+      async (content) => {
+        if (streamingStopped) return;
+        const streamResult = await convex.mutation(
+          api.system.updateMessageStreamContent,
+          {
+            internalKey,
+            messageId,
+            executionId,
+            content,
+          },
+        );
+        if (
+          streamResult &&
+          !streamResult.updated &&
+          streamResult.reason !== "stale_stream_chunk"
+        ) {
+          streamingStopped = true;
+        }
+      },
+      (error) => console.warn("[Streaming] Failed to update stream batch", error),
+    );
 
     // Run the agent with streaming enabled
     const result = await network.run(message, {
@@ -335,32 +357,17 @@ export const processMessage = inngest.createFunction(
           if (evt.event === "text.delta" && !streamingStopped) {
             const delta = evt.data?.delta as string | undefined;
             if (delta) {
-              streamedContent += delta;
-              try {
-                const streamResult = await convex.mutation(
-                  api.system.updateMessageStreamContent,
-                  {
-                    internalKey,
-                    messageId,
-                    executionId,
-                    content: streamedContent,
-                  },
-                );
-                if (
-                  streamResult &&
-                  !streamResult.updated &&
-                  streamResult.reason !== "stale_stream_chunk"
-                ) {
-                  streamingStopped = true;
-                }
-              } catch (streamErr) {
-                console.warn("[Streaming] Failed to update stream chunk", streamErr);
-              }
+              stream.append(delta);
             }
           }
         },
       },
+    }).catch(async (error: unknown) => {
+      await stream.close();
+      throw error;
     });
+
+    const streamedContent = await stream.close();
 
     // Extract the assistant's text response from the last agent result
     const lastResult = result.state.results.at(-1);

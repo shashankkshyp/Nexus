@@ -185,6 +185,10 @@ describe("Issue #282 - Conversation Send/Cancel Race Elimination", () => {
       async (ref: Parameters<typeof getFunctionName>[0], args: Record<string, unknown>) => {
         const fnName = getFunctionName(ref);
 
+        if (fnName === "usage:consumeAiQuota") {
+          return { allowed: true, retryAfterSeconds: 0 };
+        }
+
         if (fnName === "system:cancelProcessingMessages") {
           const processing = Array.from(mockMessages.values()).filter(
             (m) => m.projectId === args.projectId && m.status === "processing",
