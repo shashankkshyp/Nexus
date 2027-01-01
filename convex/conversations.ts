@@ -1,6 +1,5 @@
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
-import { paginationOptsValidator } from "convex/server";
 import { mutation, query } from "./_generated/server";
 
 import { verifyAuth } from "./auth";
