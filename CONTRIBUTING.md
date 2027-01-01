@@ -120,7 +120,7 @@ Before opening a pull request, run the contributor preflight from the repository
 npm run preflight
 ```
 
-The preflight runs, in order, `npm test`, `npm run test:regression`, `npm run typecheck`, `npm run lint`, and `npm run build`. It is fail-fast: the first non-zero command stops the sequence and makes the preflight exit non-zero. GitHub Actions uses the same command so local and CI verification stay aligned.
+The preflight runs, in order, `npm test`, `npm run test:regression`, `npm run typecheck`, `npm run lint:changed`, and `npm run build`. It is fail-fast: the first non-zero command stops the sequence and makes the preflight exit non-zero. GitHub Actions uses the same command so local and CI verification stay aligned.
 
 The runner uses Node's built-in process API and npm's active CLI entry point, so it does not depend on POSIX shell chaining or `npm.cmd`. Use the same `npm run preflight` invocation in Windows PowerShell, Windows Command Prompt, macOS, and Linux.
 
