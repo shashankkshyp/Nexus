@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { verifyAuth } from "./auth";
+import { normalizeProjectName } from "../src/lib/project-name";
 
 // Tool events can far outnumber the other rows of a project, so they are
 // deleted in batches that stay well inside Convex's transaction limits.
@@ -96,7 +97,7 @@ export const create = mutation({
     const identity = await verifyAuth(ctx);
 
     const projectId = await ctx.db.insert("projects", {
-      name: args.name,
+      name: normalizeProjectName(args.name),
       ownerId: identity.subject,
       updatedAt: Date.now(),
     });
@@ -167,7 +168,7 @@ export const rename = mutation({
       throw new Error("Unauthorized access to this project");
 
     await ctx.db.patch("projects", args.id, {
-      name: args.name,
+      name: normalizeProjectName(args.name),
       updatedAt: Date.now(),
     });
   },
