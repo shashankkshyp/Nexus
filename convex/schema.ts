@@ -22,7 +22,12 @@ export default defineSchema({
         v.literal("cancelled"),
       ),
     ),
+    exportMode: v.optional(v.union(v.literal("create"), v.literal("sync"))),
     exportRepoUrl: v.optional(v.string()),
+    exportRepoOwner: v.optional(v.string()),
+    exportRepoName: v.optional(v.string()),
+    exportRepoId: v.optional(v.number()),
+    exportRepoBranch: v.optional(v.string()),
     importProgress: v.optional(
       v.object({
         status: v.union(
@@ -55,6 +60,7 @@ export default defineSchema({
         phase: v.optional(
           v.union(
             v.literal("initializing"),
+            v.literal("validating_repo"),
             v.literal("creating_blobs"),
             v.literal("creating_tree"),
             v.literal("creating_commit"),

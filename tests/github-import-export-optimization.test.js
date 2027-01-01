@@ -384,5 +384,14 @@ describe("Issue #8 - GitHub Import & Export Optimization & Progress Tests", () =
       const file = files[2];
       assert.strictEqual(getFullPath(file), "src/components/Button.tsx");
     });
+
+    test("13. Linked repository branch resolution falls back to main when missing", () => {
+      const { resolveDefaultBranch, getBranchRef } = exportModule;
+      assert.strictEqual(resolveDefaultBranch("develop"), "develop");
+      assert.strictEqual(resolveDefaultBranch(undefined), "main");
+      assert.strictEqual(resolveDefaultBranch(""), "main");
+      assert.strictEqual(getBranchRef("develop"), "heads/develop");
+      assert.strictEqual(getBranchRef("refs/heads/main"), "heads/main");
+    });
   });
 });

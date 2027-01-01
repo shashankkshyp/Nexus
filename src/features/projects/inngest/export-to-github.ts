@@ -7,14 +7,19 @@ import { inngest } from "@/inngest/client";
 
 import { api } from "../../../../convex/_generated/api";
 import { Doc, Id } from "../../../../convex/_generated/dataModel";
-import { mapWithConcurrency, withExponentialBackoff } from "./utils";
+import { mapWithConcurrency, withExponentialBackoff, isRateLimitOrTransientError } from "./utils";
 
 interface ExportToGithubEvent {
   projectId: Id<"projects">;
   exportRunId?: string;
+  mode?: "create" | "sync";
+  repoOwner?: string;
   repoName: string;
-  visibility: "public" | "private";
+  expectedRepoId?: number;
+  expectedBranch?: string;
+  visibility?: "public" | "private";
   description?: string;
+  commitMessage?: string;
   githubToken: string;
 }
 
@@ -133,11 +138,16 @@ export const exportToGithub = inngest.createFunction(
     const {
       projectId,
       exportRunId: eventRunId,
+      mode: eventMode,
+      repoOwner: eventRepoOwner,
       repoName,
-      visibility,
+      expectedRepoId,
+      visibility = "private",
       description,
+      commitMessage,
       githubToken,
     } = event.data as ExportToGithubEvent;
+    const mode: "create" | "sync" = eventMode === "sync" ? "sync" : "create";
 
     const internalKey = process.env.NEXUS_CONVEX_INTERNAL_KEY;
     if (!internalKey) {
@@ -168,6 +178,64 @@ export const exportToGithub = inngest.createFunction(
       exportRunId,
     });
 
+    const getErrorStatus = (error: unknown): number | undefined => {
+      if (!error || typeof error !== "object") return undefined;
+      const status = (error as { status?: unknown }).status;
+      return typeof status === "number" ? status : undefined;
+    };
+
+    const failExportRun = async (
+      stepName: string,
+      phase:
+        | "validating_repo"
+        | "creating_blobs"
+        | "creating_tree"
+        | "creating_commit"
+        | "updating_ref",
+      errorMessage: string,
+      options: {
+        retryable?: boolean;
+        totalFiles?: number;
+        processedFiles?: number;
+        successfulFiles?: number;
+        failedFiles?: number;
+        skippedFiles?: number;
+        currentBatch?: number;
+        totalBatches?: number;
+      } = {},
+    ): Promise<never> => {
+      await step.run(stepName, async () => {
+        await convex.mutation(api.system.updateExportStatus, {
+          internalKey,
+          projectId,
+          exportRunId,
+          status: "failed",
+        });
+
+        await convex.mutation(api.system.updateExportProgress, {
+          internalKey,
+          projectId,
+          exportRunId,
+          progress: {
+            exportRunId,
+            status: "failed",
+            phase,
+            retryable: options.retryable ?? false,
+            totalFiles: options.totalFiles ?? 0,
+            processedFiles: options.processedFiles ?? 0,
+            successfulFiles: options.successfulFiles ?? 0,
+            failedFiles: options.failedFiles ?? 1,
+            skippedFiles: options.skippedFiles ?? 0,
+            currentBatch: options.currentBatch ?? 0,
+            totalBatches: options.totalBatches ?? 0,
+            errorMessage,
+          },
+        });
+      });
+
+      throw new NonRetriableError(errorMessage);
+    };
+
     // Guard before starting: reject duplicate/stale/cancelled/reset deliveries harmlessly
     const initialCheck = await verifyActiveRun("verify-run-active-start");
     if (!initialCheck.active) {
@@ -193,78 +261,208 @@ export const exportToGithub = inngest.createFunction(
       });
     });
 
-    const beforeCreateRepoCheck = await verifyActiveRun(
-      "verify-run-active-before-create-repo",
+    const beforeRepoStepCheck = await verifyActiveRun(
+      mode === "sync"
+        ? "verify-run-active-before-validate-repo"
+        : "verify-run-active-before-create-repo",
     );
-    if (!beforeCreateRepoCheck.active) {
-      return skippedResult(beforeCreateRepoCheck.reason);
+    if (!beforeRepoStepCheck.active) {
+      return skippedResult(beforeRepoStepCheck.reason);
     }
 
-    // Create the new repository with auto_init to have an initial commit
-    const { data: repo } = await step.run("create-repo", async () => {
-      return await withExponentialBackoff(async () => {
-        return await octokit.rest.repos.createForAuthenticatedUser({
-          name: repoName,
-          description: description || `Exported from Nexus`,
-          private: visibility === "private",
-          auto_init: true,
+    let targetOwner: string;
+    let targetRepoName: string;
+    let targetRepoId: number | undefined;
+    let targetRepoUrl: string;
+    let defaultBranch: string;
+    let branchRef: string;
+    let parentCommitSha: string;
+
+    if (mode === "sync") {
+      if (!eventRepoOwner || !repoName) {
+        return await failExportRun(
+          "set-missing-linked-repo-status",
+          "validating_repo",
+          "No linked GitHub repository is configured for this project. Create a repository first.",
+          { retryable: false },
+        );
+      }
+
+      let validatedRepo: {
+        id?: number;
+        html_url: string;
+        name: string;
+        ownerLogin: string;
+        defaultBranch: string;
+      };
+
+      try {
+        validatedRepo = await step.run("validate-linked-repo", async () => {
+          const { data: existingRepo } = await withExponentialBackoff(
+            async () => {
+              return await octokit.rest.repos.get({
+                owner: eventRepoOwner,
+                repo: repoName,
+              });
+            },
+          );
+
+          if (existingRepo.permissions && existingRepo.permissions.push === false) {
+            const err = new Error(
+              `You do not have push (write) permission for ${eventRepoOwner}/${repoName}.`,
+            );
+            (err as Error & { status?: number }).status = 403;
+            throw err;
+          }
+
+          if (
+            expectedRepoId !== undefined &&
+            existingRepo.id !== undefined &&
+            existingRepo.id !== expectedRepoId
+          ) {
+            const err = new Error(
+              `Linked repository ${eventRepoOwner}/${repoName} no longer matches the originally exported repository (it may have been deleted and recreated).`,
+            );
+            (err as Error & { status?: number }).status = 409;
+            throw err;
+          }
+
+          return {
+            id: existingRepo.id,
+            html_url: existingRepo.html_url,
+            name: existingRepo.name || repoName,
+            ownerLogin: existingRepo.owner?.login || eventRepoOwner,
+            defaultBranch: resolveDefaultBranch(existingRepo.default_branch),
+          };
+        });
+      } catch (error) {
+        const status = getErrorStatus(error);
+        const rawMessage = error instanceof Error ? error.message : "Unknown error";
+        let errorMessage = `Unable to access linked repository ${eventRepoOwner}/${repoName}: ${rawMessage}`;
+
+        if (status === 404 || status === 410) {
+          errorMessage = `Linked repository ${eventRepoOwner}/${repoName} was not found on GitHub (it may have been deleted or renamed). Unlink it or create a new repository.`;
+        } else if (status === 401) {
+          errorMessage =
+            "GitHub authentication failed. Please reconnect your GitHub account and try again.";
+        } else if (status === 403) {
+          errorMessage = rawMessage.includes("push (write) permission")
+            ? rawMessage
+            : `Access denied to repository ${eventRepoOwner}/${repoName}. Ensure your GitHub account has write access.`;
+        }
+
+        return await failExportRun(
+          "set-repo-validation-failure",
+          "validating_repo",
+          errorMessage,
+          { retryable: isRateLimitOrTransientError(error).isTransient },
+        );
+      }
+
+      targetOwner = validatedRepo.ownerLogin;
+      targetRepoName = validatedRepo.name;
+      targetRepoId = validatedRepo.id;
+      targetRepoUrl = validatedRepo.html_url;
+      defaultBranch = validatedRepo.defaultBranch;
+      branchRef = getBranchRef(defaultBranch);
+
+      try {
+        parentCommitSha = await step.run("get-remote-head", async () => {
+          return await withExponentialBackoff(async () => {
+            const { data: ref } = await octokit.rest.git.getRef({
+              owner: targetOwner,
+              repo: targetRepoName,
+              ref: branchRef,
+            });
+            return ref.object.sha;
+          });
+        });
+      } catch (error) {
+        const status = getErrorStatus(error);
+        const rawMessage = error instanceof Error ? error.message : "Unknown error";
+        const errorMessage =
+          status === 404 || status === 409
+            ? `Default branch '${defaultBranch}' was not found on ${targetOwner}/${targetRepoName}. Ensure the repository has an initial commit on '${defaultBranch}'.`
+            : `Failed to read branch '${defaultBranch}' on ${targetOwner}/${targetRepoName}: ${rawMessage}`;
+
+        return await failExportRun(
+          "set-branch-lookup-failure",
+          "validating_repo",
+          errorMessage,
+          { retryable: isRateLimitOrTransientError(error).isTransient },
+        );
+      }
+    } else {
+      // Create the new repository with auto_init to have an initial commit
+      const { data: repo } = await step.run("create-repo", async () => {
+        return await withExponentialBackoff(async () => {
+          return await octokit.rest.repos.createForAuthenticatedUser({
+            name: repoName,
+            description: description || `Exported from Nexus`,
+            private: visibility === "private",
+            auto_init: true,
+          });
         });
       });
-    });
 
-    // Wait for GitHub to initialize the repo (auto_init is async on GitHub's side)
-    await step.sleep("wait-for-repo-init", "3s");
+      // Wait for GitHub to initialize the repo (auto_init is async on GitHub's side)
+      await step.sleep("wait-for-repo-init", "3s");
 
-    const afterSleepCheck = await verifyActiveRun(
-      "verify-run-active-after-repo-init",
-    );
-    if (!afterSleepCheck.active) {
-      return skippedResult(afterSleepCheck.reason);
-    }
+      const afterSleepCheck = await verifyActiveRun(
+        "verify-run-active-after-repo-init",
+      );
+      if (!afterSleepCheck.active) {
+        return skippedResult(afterSleepCheck.reason);
+      }
 
-    const defaultBranch = resolveDefaultBranch(repo.default_branch);
-    const branchRef = getBranchRef(defaultBranch);
+      targetOwner = repo.owner?.login ?? user.login;
+      targetRepoName = repo.name ?? repoName;
+      targetRepoId = repo.id;
+      targetRepoUrl = repo.html_url;
+      defaultBranch = resolveDefaultBranch(repo.default_branch);
+      branchRef = getBranchRef(defaultBranch);
 
-    // Get the initial commit SHA (we need this as parent for our commit)
-    const initialCommitSha = await step.run("get-initial-commit", async () => {
-      return await withExponentialBackoff(async () => {
-        try {
-          const { data: ref } = await octokit.rest.git.getRef({
-            owner: user.login,
-            repo: repoName,
-            ref: branchRef,
-          });
-          return ref.object.sha;
-        } catch (error) {
-          // If default branch ref lookup fails, fallback to main then master
-          if (defaultBranch !== "main") {
-            try {
-              const { data: mainRef } = await octokit.rest.git.getRef({
-                owner: user.login,
-                repo: repoName,
-                ref: "heads/main",
-              });
-              return mainRef.object.sha;
-            } catch {
-              // Ignore fallback failure
+      // Get the initial commit SHA (we need this as parent for our commit)
+      parentCommitSha = await step.run("get-initial-commit", async () => {
+        return await withExponentialBackoff(async () => {
+          try {
+            const { data: ref } = await octokit.rest.git.getRef({
+              owner: targetOwner,
+              repo: targetRepoName,
+              ref: branchRef,
+            });
+            return ref.object.sha;
+          } catch (error) {
+            // If default branch ref lookup fails, fallback to main then master
+            if (defaultBranch !== "main") {
+              try {
+                const { data: mainRef } = await octokit.rest.git.getRef({
+                  owner: targetOwner,
+                  repo: targetRepoName,
+                  ref: "heads/main",
+                });
+                return mainRef.object.sha;
+              } catch {
+                // Ignore fallback failure
+              }
             }
-          }
-          if (defaultBranch !== "master") {
-            try {
-              const { data: masterRef } = await octokit.rest.git.getRef({
-                owner: user.login,
-                repo: repoName,
-                ref: "heads/master",
-              });
-              return masterRef.object.sha;
-            } catch {
-              // Ignore fallback failure
+            if (defaultBranch !== "master") {
+              try {
+                const { data: masterRef } = await octokit.rest.git.getRef({
+                  owner: targetOwner,
+                  repo: targetRepoName,
+                  ref: "heads/master",
+                });
+                return masterRef.object.sha;
+              } catch {
+                // Ignore fallback failure
+              }
             }
+            throw error;
           }
-          throw error;
-        }
+        });
       });
-    });
+    }
 
     // Fetch all project files with storage URLs
     const files = await step.run("fetch-project-files", async () => {
@@ -409,8 +607,8 @@ export const exportToGithub = inngest.createFunction(
                 const { data: blob } = await withExponentialBackoff(
                   async () => {
                     return await octokit.rest.git.createBlob({
-                      owner: user.login,
-                      repo: repoName,
+                      owner: targetOwner,
+                      repo: targetRepoName,
                       content,
                       encoding,
                     });
@@ -518,8 +716,8 @@ export const exportToGithub = inngest.createFunction(
       const { data: tree } = await step.run("create-tree", async () => {
         return await withExponentialBackoff(async () => {
           return await octokit.rest.git.createTree({
-            owner: user.login,
-            repo: repoName,
+            owner: targetOwner,
+            repo: targetRepoName,
             tree: allTreeItems,
           });
         });
@@ -586,15 +784,18 @@ export const exportToGithub = inngest.createFunction(
       return skippedResult(beforeCommitCheck.reason);
     }
 
-    // Create the commit with the initial commit as parent
+    // Create the commit with the parent commit SHA
     const { data: commit } = await step.run("create-commit", async () => {
       return await withExponentialBackoff(async () => {
         return await octokit.rest.git.createCommit({
-          owner: user.login,
-          repo: repoName,
-          message: "Initial commit from Nexus",
+          owner: targetOwner,
+          repo: targetRepoName,
+          message:
+            mode === "sync"
+              ? commitMessage || "Sync changes from Nexus"
+              : "Initial commit from Nexus",
           tree: treeSha,
-          parents: [initialCommitSha],
+          parents: [parentCommitSha],
         });
       });
     });
@@ -629,17 +830,37 @@ export const exportToGithub = inngest.createFunction(
     }
 
     // Update the default branch reference to point to our new commit
-    await step.run("update-branch-ref", async () => {
-      return await withExponentialBackoff(async () => {
-        return await octokit.rest.git.updateRef({
-          owner: user.login,
-          repo: repoName,
-          ref: branchRef,
-          sha: commit.sha,
-          force: true,
+    try {
+      await step.run("update-branch-ref", async () => {
+        return await withExponentialBackoff(async () => {
+          return await octokit.rest.git.updateRef({
+            owner: targetOwner,
+            repo: targetRepoName,
+            ref: branchRef,
+            sha: commit.sha,
+            force: mode !== "sync",
+          });
         });
       });
-    });
+    } catch (error) {
+      const status = getErrorStatus(error);
+      const rawMessage = error instanceof Error ? error.message : "Unknown error";
+      const isConflict = status === 409 || status === 422;
+      const errorMessage = isConflict
+        ? `Remote conflict on ${targetOwner}/${targetRepoName} (${defaultBranch}): the branch was updated on GitHub while syncing. Retry to sync against the latest remote commit.`
+        : `Failed to update branch '${defaultBranch}' on ${targetOwner}/${targetRepoName}: ${rawMessage}`;
+
+      return await failExportRun("set-ref-update-failure", "updating_ref", errorMessage, {
+        retryable: isRateLimitOrTransientError(error).isTransient,
+        totalFiles,
+        processedFiles: overallProcessed,
+        successfulFiles: overallSuccessful,
+        failedFiles: overallFailed,
+        skippedFiles: overallSkipped,
+        currentBatch: totalBatches,
+        totalBatches,
+      });
+    }
 
     const beforeCompleteCheck = await verifyActiveRun(
       "verify-run-active-before-complete",
@@ -648,14 +869,18 @@ export const exportToGithub = inngest.createFunction(
       return skippedResult(beforeCompleteCheck.reason);
     }
 
-    // Set status to completed with repo URL (guarded by exportRunId)
+    // Set status to completed with repo URL and metadata (guarded by exportRunId)
     await step.run("set-completed-status", async () => {
       await convex.mutation(api.system.updateExportStatus, {
         internalKey,
         projectId,
         exportRunId,
         status: "completed",
-        repoUrl: repo.html_url,
+        repoUrl: targetRepoUrl,
+        repoOwner: targetOwner,
+        repoName: targetRepoName,
+        ...(targetRepoId !== undefined ? { repoId: targetRepoId } : {}),
+        repoBranch: defaultBranch,
       });
 
       await convex.mutation(api.system.updateExportProgress, {
@@ -682,8 +907,12 @@ export const exportToGithub = inngest.createFunction(
 
     return {
       success: true,
+      mode,
       exportRunId,
-      repoUrl: repo.html_url,
+      repoUrl: targetRepoUrl,
+      repoOwner: targetOwner,
+      repoName: targetRepoName,
+      repoBranch: defaultBranch,
       filesExported: allTreeItems.length,
     };
   },

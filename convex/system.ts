@@ -641,6 +641,7 @@ export const updateImportProgress = mutation({
 
 const exportPhaseValidator = v.union(
   v.literal("initializing"),
+  v.literal("validating_repo"),
   v.literal("creating_blobs"),
   v.literal("creating_tree"),
   v.literal("creating_commit"),
@@ -777,6 +778,7 @@ export const startExportRun = mutation({
     internalKey: v.string(),
     projectId: v.id("projects"),
     exportRunId: v.string(),
+    mode: v.optional(v.union(v.literal("create"), v.literal("sync"))),
   },
   handler: async (ctx, args) => {
     validateInternalKey(args.internalKey);
@@ -816,11 +818,21 @@ export const startExportRun = mutation({
       };
     }
 
+    const mode = args.mode ?? "create";
     const now = Date.now();
     await ctx.db.patch("projects", args.projectId, {
       exportRunId: args.exportRunId,
       exportStatus: "exporting",
-      exportRepoUrl: undefined,
+      exportMode: mode,
+      ...(mode === "create"
+        ? {
+            exportRepoUrl: undefined,
+            exportRepoOwner: undefined,
+            exportRepoName: undefined,
+            exportRepoId: undefined,
+            exportRepoBranch: undefined,
+          }
+        : {}),
       exportProgress: {
         exportRunId: args.exportRunId,
         status: "pending",
@@ -855,6 +867,11 @@ export const updateExportStatus = mutation({
       ),
     ),
     repoUrl: v.optional(v.string()),
+    repoOwner: v.optional(v.string()),
+    repoName: v.optional(v.string()),
+    repoId: v.optional(v.number()),
+    repoBranch: v.optional(v.string()),
+    unlinkRepo: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     validateInternalKey(args.internalKey);
@@ -884,13 +901,23 @@ export const updateExportStatus = mutation({
 
     const now = Date.now();
 
-    // Reset clears all run/progress metadata so prior in-flight runs are invalidated.
+    // Reset clears run/progress metadata so prior in-flight runs are invalidated,
+    // while preserving linked repository metadata unless unlinkRepo is explicitly set.
     if (args.status === undefined) {
       await ctx.db.patch("projects", args.projectId, {
         exportRunId: undefined,
         exportStatus: undefined,
-        exportRepoUrl: undefined,
+        exportMode: undefined,
         exportProgress: undefined,
+        ...(args.unlinkRepo
+          ? {
+              exportRepoUrl: undefined,
+              exportRepoOwner: undefined,
+              exportRepoName: undefined,
+              exportRepoId: undefined,
+              exportRepoBranch: undefined,
+            }
+          : {}),
         updatedAt: now,
       });
       return { updated: true };
@@ -910,7 +937,11 @@ export const updateExportStatus = mutation({
 
     await ctx.db.patch("projects", args.projectId, {
       exportStatus: args.status,
-      exportRepoUrl: args.repoUrl,
+      ...(args.repoUrl !== undefined ? { exportRepoUrl: args.repoUrl } : {}),
+      ...(args.repoOwner !== undefined ? { exportRepoOwner: args.repoOwner } : {}),
+      ...(args.repoName !== undefined ? { exportRepoName: args.repoName } : {}),
+      ...(args.repoId !== undefined ? { exportRepoId: args.repoId } : {}),
+      ...(args.repoBranch !== undefined ? { exportRepoBranch: args.repoBranch } : {}),
       ...(args.status === "cancelled" && nextProgress
         ? { exportProgress: nextProgress }
         : {}),

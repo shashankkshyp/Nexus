@@ -9,6 +9,7 @@ import { Id } from "../../../../../../convex/_generated/dataModel";
 
 export const requestSchema = z.object({
   projectId: z.string(),
+  unlink: z.boolean().optional(),
 });
 
 export async function POST(request: Request) {
@@ -45,7 +46,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const { projectId } = parsed.data;
+  const { projectId, unlink } = parsed.data;
 
   // Authorize: verify project exists and is owned by authenticated user
   const project = await convex.query(api.system.getProjectById, {
@@ -71,7 +72,7 @@ export async function POST(request: Request) {
     internalKey,
     projectId: projectId as Id<"projects">,
     status: undefined,
-    repoUrl: undefined,
+    ...(unlink ? { unlinkRepo: true } : {}),
   });
 
   return NextResponse.json({ 
