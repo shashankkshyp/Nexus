@@ -24,12 +24,53 @@ interface ExecutionActivityTimelineProps {
   isProcessing: boolean;
 }
 
+export interface ExecutionProgressSummary {
+  totalSteps: number;
+  completedSteps: number;
+  runningSteps: number;
+  failedSteps: number;
+  cancelledSteps: number;
+  activeTool: Doc<"executionEvents"> | null;
+}
+
+export function deriveExecutionProgressSummary(
+  toolEvents: Doc<"executionEvents">[],
+): ExecutionProgressSummary {
+  let completedSteps = 0;
+  let runningSteps = 0;
+  let failedSteps = 0;
+  let cancelledSteps = 0;
+  let activeTool: Doc<"executionEvents"> | null = null;
+
+  for (const evt of toolEvents) {
+    if (evt.status === "completed") {
+      completedSteps += 1;
+    } else if (evt.status === "running") {
+      runningSteps += 1;
+      activeTool = evt;
+    } else if (evt.status === "failed") {
+      failedSteps += 1;
+    } else if (evt.status === "cancelled") {
+      cancelledSteps += 1;
+    }
+  }
+
+  return {
+    totalSteps: toolEvents.length,
+    completedSteps,
+    runningSteps,
+    failedSteps,
+    cancelledSteps,
+    activeTool,
+  };
+}
+
 export const ExecutionActivityTimeline = ({
   events,
   isProcessing,
 }: ExecutionActivityTimelineProps) => {
   // Filter for tool events and meaningful execution milestones
-  const toolAndMilestoneEvents = useMemo(() => {
+  const { toolAndMilestoneEvents, progressSummary } = useMemo(() => {
     // We group by toolExecutionId for tools so we show the latest state of each tool
     const toolMap = new Map<string, Doc<"executionEvents">>();
     const milestones: Doc<"executionEvents">[] = [];
@@ -48,9 +89,14 @@ export const ExecutionActivityTimeline = ({
     }
 
     const uniqueToolEvents = Array.from(toolMap.values());
+    uniqueToolEvents.sort((a, b) => a.startedAt - b.startedAt);
     const combined = [...uniqueToolEvents, ...milestones];
     combined.sort((a, b) => a.startedAt - b.startedAt);
-    return combined;
+
+    return {
+      toolAndMilestoneEvents: combined,
+      progressSummary: deriveExecutionProgressSummary(uniqueToolEvents),
+    };
   }, [events]);
 
   if (toolAndMilestoneEvents.length === 0) {
@@ -65,8 +111,92 @@ export const ExecutionActivityTimeline = ({
     return null;
   }
 
+  const {
+    totalSteps,
+    completedSteps,
+    runningSteps,
+    failedSteps,
+    cancelledSteps,
+    activeTool,
+  } = progressSummary;
+  const activeToolLabel = activeTool?.toolName ?? "Tool";
+  const progressPercent =
+    totalSteps > 0 ? Math.round((completedSteps / totalSteps) * 100) : 0;
+
   return (
     <div className="space-y-2 my-2 w-full max-w-full overflow-hidden not-prose">
+      {totalSteps > 0 && (
+        <div
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-testid="execution-progress-summary"
+          className="rounded-md border border-border/60 bg-muted/30 px-2.5 py-1.5 text-xs space-y-1.5"
+        >
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              {runningSteps > 0 ? (
+                <Loader2Icon className="size-3.5 animate-spin text-primary shrink-0" />
+              ) : isProcessing ? (
+                <Loader2Icon className="size-3.5 animate-spin text-primary shrink-0" />
+              ) : failedSteps > 0 ? (
+                <XCircleIcon className="size-3.5 text-rose-500 shrink-0" />
+              ) : cancelledSteps > 0 ? (
+                <CircleIcon className="size-3.5 text-amber-500 shrink-0" />
+              ) : (
+                <CheckCircle2Icon className="size-3.5 text-emerald-500 shrink-0" />
+              )}
+              <span className="font-medium text-foreground truncate">
+                {runningSteps > 0
+                  ? `Running ${activeToolLabel}`
+                  : isProcessing
+                    ? "Waiting for next step..."
+                    : failedSteps > 0
+                      ? `${failedSteps} failed`
+                      : cancelledSteps > 0
+                        ? `${cancelledSteps} cancelled`
+                        : "All steps complete"}
+              </span>
+              {runningSteps > 0 && activeTool?.description && (
+                <span className="text-muted-foreground truncate hidden sm:inline">
+                  {activeTool.description}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {runningSteps > 1 && (
+                <Badge variant="outline" className="text-[10px] px-1.5 py-0 h-4">
+                  {runningSteps} active
+                </Badge>
+              )}
+              {runningSteps > 0 && failedSteps > 0 && (
+                <Badge variant="destructive" className="text-[10px] px-1.5 py-0 h-4">
+                  {failedSteps} failed
+                </Badge>
+              )}
+              <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-4 tabular-nums">
+                {completedSteps}/{totalSteps} {totalSteps === 1 ? "step" : "steps"}
+              </Badge>
+            </div>
+          </div>
+
+          <div
+            role="progressbar"
+            aria-label="Execution step progress"
+            aria-valuemin={0}
+            aria-valuemax={totalSteps}
+            aria-valuenow={completedSteps}
+            className="h-1 w-full overflow-hidden rounded-full bg-muted"
+          >
+            <div
+              className="h-full rounded-full bg-emerald-500 transition-[width] duration-200"
+              style={{ width: `${progressPercent}%` }}
+            />
+          </div>
+        </div>
+      )}
+
       {toolAndMilestoneEvents.map((evt) => {
         if (!evt.toolExecutionId) {
           // Milestone item (start/complete/cancel/fail)
