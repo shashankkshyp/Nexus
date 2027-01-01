@@ -95,7 +95,7 @@ describe("ExportPopover - Issue #85: Persisted export failure details in retry U
 
   const openPopover = () => {
     act(() => {
-      const trigger = screen.getByText("Export");
+      const trigger = screen.getByRole("button", { name: "Export" });
       fireEvent.click(trigger);
     });
   };
@@ -641,7 +641,7 @@ describe("ExportPopover - Issue #85: Persisted export failure details in retry U
       expect(screen.getByRole("button", { name: "Create Repository" })).toBeDefined();
     });
 
-    it("21. popover trigger and icon reflect failed state with red icon", () => {
+    it("21. opens from a focusable Export button that shows the failure icon", () => {
       currentProjectMock = {
         _id: PROJECT_ID,
         name: "my-test-project",
@@ -649,11 +649,15 @@ describe("ExportPopover - Issue #85: Persisted export failure details in retry U
       };
 
       render(<ExportPopover projectId={PROJECT_ID} />);
-      const exportText = screen.getByText("Export");
-      expect(exportText).toBeDefined();
-      // Icon is rendered inside trigger
-      const trigger = exportText.closest("div");
-      expect(trigger?.querySelector("svg")).toBeDefined();
+      const trigger = screen.getByRole("button", { name: "Export" });
+      expect(trigger).toBeInstanceOf(HTMLButtonElement);
+      trigger.focus();
+      expect(document.activeElement).toBe(trigger);
+      expect(trigger.querySelector("svg.text-red-500")).not.toBeNull();
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+      openPopover();
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
     });
   });
 

@@ -6,6 +6,7 @@ import { openai } from "@ai-sdk/openai";
 
 import { enforceAiRateLimit } from "@/lib/ai-rate-limit";
 import { firecrawl } from "@/lib/firecrawl";
+import { assertSafePublicUrl } from "@/lib/url-safety";
 
 export const quickEditSchema = z.object({
   editedCode: z
@@ -77,6 +78,8 @@ export async function POST(request: Request) {
       const scrapedResults = await Promise.all(
         urls.map(async (url) => {
           try {
+            await assertSafePublicUrl(url);
+
             const result = await firecrawl.scrape(url, {
               formats: ["markdown"],
             });

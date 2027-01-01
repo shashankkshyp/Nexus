@@ -7,14 +7,23 @@ import {
 
 describe("Editor language grammar fallback detection", () => {
   it("reports true for supported CodeMirror file extensions", () => {
-    for (const file of ["app.ts", "index.tsx", "main.py", "styles.css", "README.md", "data.json"]) {
+    for (const file of [
+      "app.ts",
+      "index.tsx",
+      "main.py",
+      "styles.css",
+      "README.md",
+      "data.json",
+      "config.yaml",
+      "workflow.yml",
+    ]) {
       assert.equal(hasLanguageGrammar(file), true, `${file} should have grammar`);
       assert.notEqual(getLanguageName(file), "Plain Text");
     }
   });
 
   it("reports false and falls back to Plain Text for unsupported or extensionless files", () => {
-    for (const file of ["Cargo.toml", "main.rs", "config.yaml", "Dockerfile", "notes.txt"]) {
+    for (const file of ["Cargo.toml", "main.rs", "Dockerfile", "notes.txt"]) {
       assert.equal(hasLanguageGrammar(file), false, `${file} should fall back to plain text`);
       assert.equal(getLanguageName(file), "Plain Text");
     }

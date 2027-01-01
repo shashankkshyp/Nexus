@@ -91,6 +91,10 @@ export default defineSchema({
         envVariables: v.optional(v.record(v.string(), v.string())),
       }),
     ),
+    deletionState: v.optional(
+      v.union(v.literal("deleting"), v.literal("failed")),
+    ),
+    deletionError: v.optional(v.string()),
   }).index("by_owner", ["ownerId"]),
 
   files: defineTable({
@@ -104,7 +108,8 @@ export default defineSchema({
   })
     .index("by_project", ["projectId"])
     .index("by_parent", ["parentId"])
-    .index("by_project_parent", ["projectId", "parentId"]),
+    .index("by_project_parent", ["projectId", "parentId"])
+    .index("by_storage", ["storageId"]),
 
   conversations: defineTable({
     projectId: v.id("projects"),
@@ -178,4 +183,25 @@ export default defineSchema({
     .index("by_project", ["projectId"])
     .index("by_execution", ["executionId"])
     .index("by_tool_execution", ["toolExecutionId"]),
+
+  // Written once by checkpoints.create and never changed afterwards
+  checkpoints: defineTable({
+    projectId: v.id("projects"),
+    label: v.optional(v.string()),
+    fileCount: v.number(),
+    folderCount: v.number(),
+    totalBytes: v.number(), // Text and binary files together
+  }).index("by_project", ["projectId"]),
+
+  checkpointFiles: defineTable({
+    checkpointId: v.id("checkpoints"),
+    projectId: v.id("projects"),
+    path: v.string(), // From the project root, for example "src/lib/a.ts"
+    type: v.union(v.literal("file"), v.literal("folder")),
+    content: v.optional(v.string()), // Text files only
+    storageId: v.optional(v.id("_storage")), // Binary files only, shared with `files`
+  })
+    .index("by_checkpoint", ["checkpointId"])
+    .index("by_project", ["projectId"])
+    .index("by_storage", ["storageId"]),
 });

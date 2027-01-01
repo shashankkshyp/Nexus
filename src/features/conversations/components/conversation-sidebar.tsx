@@ -1,7 +1,7 @@
 import ky from "ky";
 import { aiLimitMessage } from "@/lib/ai-limit-message";
 import { toast } from "sonner";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CopyIcon, HistoryIcon, LoaderIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
 
 import {
@@ -35,14 +35,15 @@ import {
   useConversation,
   useConversations,
   useCreateConversation,
-  useMessages,
   useExecutionEvents,
+  useMessages,
 } from "../hooks/use-conversations";
 
 import { Id } from "../../../../convex/_generated/dataModel";
 import { DEFAULT_CONVERSATION_TITLE } from "../constants";
 import { PastConversationsDialog } from "./past-conversations-dialog";
-import { ExecutionActivityTimeline } from "./execution-activity-timeline";
+import { ConversationHistoryLoader } from "./conversation-history-loader";
+import { MessageExecutionActivity } from "./message-execution-activity";
 import {
   appendSelectedCodeToDraft,
   type SelectedCodeContext,
@@ -82,7 +83,7 @@ export const ConversationSidebar = ({
     return conversations?.[0]?._id ?? null;
   })();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const scrollStoreRef = useRef(new ConversationScrollStore());
+  const [scrollStore] = useState(() => new ConversationScrollStore());
 
   useEffect(() => {
     onActiveConversationChange?.(activeConversationId);
@@ -129,8 +130,22 @@ export const ConversationSidebar = ({
   ]);
 
   const activeConversation = useConversation(activeConversationId);
-  const conversationMessages = useMessages(activeConversationId);
-  const executionEvents = useExecutionEvents(activeConversationId);
+  const { messages: conversationMessages, status: messageStatus, loadMore } = useMessages(activeConversationId);
+  const {
+    events: executionEvents,
+    status: activityStatus,
+    loadMore: loadMoreActivity,
+  } = useExecutionEvents(activeConversationId);
+
+  const eventsByMessageId = useMemo(() => {
+    const grouped = new Map<Id<"messages">, typeof executionEvents>();
+    for (const event of executionEvents) {
+      const existing = grouped.get(event.messageId);
+      if (existing) existing.push(event);
+      else grouped.set(event.messageId, [event]);
+    }
+    return grouped;
+  }, [executionEvents]);
 
   const isProcessing = conversationMessages?.some(
     (msg) => msg.status === "processing",
@@ -331,7 +346,7 @@ export const ConversationSidebar = ({
         onOpenChange={setPastConversationsOpen}
         onSelect={setSelectedConversationId}
         onDeleted={(deletedId) => {
-          scrollStoreRef.current.delete(deletedId);
+          scrollStore.delete(deletedId);
           if (selectedConversationId === deletedId) {
             const remaining = conversations?.filter((c) => c._id !== deletedId) ?? [];
             setSelectedConversationId(remaining[0]?._id ?? null);
@@ -368,21 +383,36 @@ export const ConversationSidebar = ({
           <ConversationScrollManager
             conversationId={activeConversationId}
             messageCount={conversationMessages?.length ?? 0}
-            scrollStore={scrollStoreRef.current}
+            scrollStore={scrollStore}
           />
           <ConversationContent>
+            <ConversationHistoryLoader
+              key={activeConversationId ?? "empty"}
+              status={messageStatus}
+              loadMore={loadMore}
+              firstMessageId={conversationMessages[0]?._id}
+            />
+            {(activityStatus === "CanLoadMore" || activityStatus === "LoadingMore") && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="self-center"
+                disabled={activityStatus === "LoadingMore"}
+                onClick={() => loadMoreActivity(30)}
+              >
+                {activityStatus === "LoadingMore" ? "Loading older activity..." : "Load older activity"}
+              </Button>
+            )}
             {conversationMessages?.map((message, messageIndex) => {
-              const messageEvents = (executionEvents ?? []).filter(
-                (evt) => evt.messageId === message._id,
-              );
               const isMsgProcessing = message.status === "processing";
 
               return (
-                <Message key={message._id} from={message.role}>
+                <Message key={message._id} id={`history-message-${message._id}`} from={message.role}>
                   <MessageContent>
-                    {message.role === "assistant" && messageEvents.length > 0 && (
-                      <ExecutionActivityTimeline
-                        events={messageEvents}
+                    {message.role === "assistant" && (
+                      <MessageExecutionActivity
+                        events={eventsByMessageId.get(message._id) ?? []}
                         isProcessing={isMsgProcessing}
                       />
                     )}
@@ -396,12 +426,12 @@ export const ConversationSidebar = ({
                             <span>Generating response...</span>
                           </div>
                         </div>
-                      ) : messageEvents.length === 0 ? (
+                      ) : (
                         <div className="flex items-center gap-2 text-muted-foreground">
                           <LoaderIcon className="size-4 animate-spin" />
                           <span>Thinking...</span>
                         </div>
-                      ) : null
+                      )
                     ) : message.status === "cancelled" ? (
                       <span className="text-muted-foreground italic">
                         Request cancelled

@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 
+import { releaseStorage } from "./storage";
 import { mutation, query } from "./_generated/server";
 import { getFileNameError } from "./fileNames";
 
@@ -511,16 +512,17 @@ export const getRecentMessages = query({
   handler: async (ctx, args) => {
     validateInternalKey(args.internalKey);
 
+    const limit = Math.max(0, Math.min(100, Math.floor(args.limit ?? 10)));
+    if (limit === 0) return [];
     const messages = await ctx.db
       .query("messages")
       .withIndex("by_conversation", (q) =>
         q.eq("conversationId", args.conversationId),
       )
-      .order("asc")
-      .collect();
+      .order("desc")
+      .take(limit);
 
-    const limit = args.limit ?? 10;
-    return messages.slice(-limit);
+    return messages.reverse();
   },
 });
 
@@ -821,7 +823,7 @@ export const deleteFile = mutation({
       }
 
       // Delete storage file if it exists
-      if (item.storageId) await ctx.storage.delete(item.storageId);
+      if (item.storageId) await releaseStorage(ctx, item.storageId, fileId);
 
       // Delete the file/folder itself
       await ctx.db.delete(fileId);
@@ -848,7 +850,7 @@ export const cleanup = mutation({
 
     for (const file of files) {
       // Delete storage file if it exists
-      if (file.storageId) await ctx.storage.delete(file.storageId);
+      if (file.storageId) await releaseStorage(ctx, file.storageId, file._id);
 
       await ctx.db.delete(file._id);
     }

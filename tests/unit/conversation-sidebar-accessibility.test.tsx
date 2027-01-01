@@ -48,12 +48,18 @@ vi.mock("@/features/conversations/hooks/use-conversations", () => ({
   useRenameConversation: () => mockRenameConversation,
   useDeleteConversation: () => mockDeleteConversation,
   useMessages: (convId: string | null) => {
-    if (mockMessagesHandler) {
-      return mockMessagesHandler(convId);
-    }
-    return [];
+    const messages = mockMessagesHandler ? mockMessagesHandler(convId) : [];
+    return {
+      messages: Array.isArray(messages) ? messages : [],
+      status: "Exhausted" as const,
+      loadMore: vi.fn(),
+    };
   },
-  useExecutionEvents: () => [],
+  useExecutionEvents: () => ({
+    events: [],
+    status: "Exhausted" as const,
+    loadMore: vi.fn(),
+  }),
 }));
 
 // Mock toast

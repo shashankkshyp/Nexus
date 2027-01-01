@@ -9,10 +9,13 @@
  */
 
 import type * as auth from "../auth.js";
+import type * as checkpoints from "../checkpoints.js";
 import type * as conversations from "../conversations.js";
 import type * as fileNames from "../fileNames.js";
 import type * as files from "../files.js";
+import type * as migrations from "../migrations.js";
 import type * as projects from "../projects.js";
+import type * as storage from "../storage.js";
 import type * as system from "../system.js";
 import type * as usage from "../usage.js";
 
@@ -24,10 +27,13 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   auth: typeof auth;
+  checkpoints: typeof checkpoints;
   conversations: typeof conversations;
   fileNames: typeof fileNames;
   files: typeof files;
+  migrations: typeof migrations;
   projects: typeof projects;
+  storage: typeof storage;
   system: typeof system;
   usage: typeof usage;
 }>;
