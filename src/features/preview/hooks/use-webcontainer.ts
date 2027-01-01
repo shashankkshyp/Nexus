@@ -263,7 +263,7 @@ export const useWebContainer = ({
 
         const dependencyFingerprint = computeDependencyFingerprint({
           projectId,
-          files,
+          files: initialFiles,
           installCommand: installCmd,
           envVariables: settings?.envVariables,
         });
