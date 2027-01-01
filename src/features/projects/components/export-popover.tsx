@@ -124,6 +124,10 @@ export const ExportPopover = ({ projectId }: ExportPopoverProps) => {
             setOpen(false);
             return;
           }
+          if (error.response.status === 409 && body?.error) {
+            toast.error(body.error);
+            return;
+          }
         }
         toast.error("Unable to export repository");
       }

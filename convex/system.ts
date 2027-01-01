@@ -1002,6 +1002,7 @@ export type ExportMutationSkipReason =
   | "stale_run"
   | "missing_run_id"
   | "duplicate_run"
+  | "export_in_progress"
   | "cancelled"
   | "already_completed"
   | "already_failed"
@@ -1022,8 +1023,15 @@ export const evaluateExportStatusTransition = (
     status?: ExportStatus;
   },
 ): ExportGuardResult => {
-  // Explicit reset clears export state unconditionally.
+  // Explicit reset clears export state, unless it targets a run that has already been replaced.
   if (next.status === undefined) {
+    if (
+      next.exportRunId !== undefined &&
+      current.exportRunId !== undefined &&
+      current.exportRunId !== next.exportRunId
+    ) {
+      return { allowed: false, reason: "stale_run" };
+    }
     return { allowed: true };
   }
 
@@ -1111,6 +1119,38 @@ export const evaluateExportProgressUpdate = (
   return { allowed: true };
 };
 
+/**
+ * Decides whether a new export run may start. A project has at most one active
+ * run; completed, failed, cancelled, and reset exports can be started again.
+ */
+export const evaluateExportStart = (
+  current: {
+    exportRunId?: string;
+    exportStatus?: ExportStatus;
+  },
+  exportRunId: string,
+): ExportGuardResult => {
+  // Reject duplicate delivery of the same run ID once it has already been recorded.
+  if (current.exportRunId === exportRunId) {
+    if (current.exportStatus === "completed") {
+      return { allowed: false, reason: "already_completed" };
+    }
+    if (current.exportStatus === "cancelled") {
+      return { allowed: false, reason: "cancelled" };
+    }
+    if (current.exportStatus === "failed") {
+      return { allowed: false, reason: "already_failed" };
+    }
+    return { allowed: false, reason: "duplicate_run" };
+  }
+
+  if (current.exportStatus === "exporting") {
+    return { allowed: false, reason: "export_in_progress" };
+  }
+
+  return { allowed: true };
+};
+
 export const startExportRun = mutation({
   args: {
     internalKey: v.string(),
@@ -1129,31 +1169,17 @@ export const startExportRun = mutation({
       };
     }
 
-    // Reject duplicate delivery of the same run ID once it has already been recorded.
-    if (project.exportRunId === args.exportRunId) {
-      if (project.exportStatus === "completed") {
-        return {
-          started: false,
-          reason: "already_completed" as ExportMutationSkipReason,
-        };
-      }
-      if (project.exportStatus === "cancelled") {
-        return {
-          started: false,
-          reason: "cancelled" as ExportMutationSkipReason,
-        };
-      }
-      if (project.exportStatus === "failed") {
-        return {
-          started: false,
-          reason: "already_failed" as ExportMutationSkipReason,
-        };
-      }
-      return {
-        started: false,
-        reason: "duplicate_run" as ExportMutationSkipReason,
-        exportRunId: args.exportRunId,
-      };
+    // The check and the patch below share one transaction, so of two
+    // simultaneous requests only one can start a run.
+    const guard = evaluateExportStart(
+      {
+        exportRunId: project.exportRunId,
+        exportStatus: project.exportStatus,
+      },
+      args.exportRunId,
+    );
+    if (!guard.allowed) {
+      return { started: false, reason: guard.reason };
     }
 
     const mode = args.mode ?? "create";

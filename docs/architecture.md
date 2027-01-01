@@ -463,7 +463,9 @@ Nexus exposes several Next.js App Router API endpoints under `src/app/api/`. The
   - `401 Unauthorized`: Unauthenticated caller.
   - `403 Forbidden`: User does not own the project.
   - `404 Not Found`: Project does not exist.
-  - `500 Internal Server Error`: Server configuration error.
+  - `409 Conflict`: An export is already running for the project (`reason: "export_in_progress"`).
+  - `500 Internal Server Error`: Server configuration error, or the export job could not be dispatched (the run is marked `"failed"` and can be retried).
+- **Concurrency:** A project has at most one active export run. Convex `api.system.startExportRun` checks and records the run in one transaction. Completed, failed, cancelled, and reset exports can be started again.
 - **Background Side Effects:**
   - Dispatches `github/export.repo` Inngest workflow to batch-upload Git blobs, trees, and commits.
 
@@ -508,8 +510,11 @@ Nexus exposes several Next.js App Router API endpoints under `src/app/api/`. The
 - **Error Responses:**
   - `400 Bad Request`: Missing project ID.
   - `401 Unauthorized`: Unauthenticated caller.
+  - `409 Conflict`: A newer export run started while the reset was being processed (`reason: "stale_run"`).
   - `500 Internal Server Error`: Missing server configuration key.
-- **Background Side Effects:** Calls Convex `api.system.updateExportStatus` to reset state to `undefined`.
+- **Background Side Effects:**
+  - Dispatches `github/export.cancel` to Inngest when an export is still running.
+  - Calls Convex `api.system.updateExportStatus` to reset state to `undefined`.
 
 ---
 

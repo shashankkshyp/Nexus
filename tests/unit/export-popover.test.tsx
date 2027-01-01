@@ -74,6 +74,9 @@ vi.mock("@/features/projects/hooks/use-projects", () => ({
   useProject: () => currentProjectMock,
 }));
 
+import { HTTPError } from "ky";
+import { toast } from "sonner";
+
 import { ExportPopover } from "@/features/projects/components/export-popover";
 import { Id } from "@/../convex/_generated/dataModel";
 
@@ -621,6 +624,24 @@ describe("ExportPopover - Issue #85: Persisted export failure details in retry U
       expect(screen.getByText("Export cancelled")).toBeDefined();
       expect(screen.getByRole("button", { name: "Start a new export" })).toBeDefined();
       expect(screen.queryByText("Exporting to GitHub...")).toBeNull();
+    });
+  });
+
+  describe("Issue #296: Concurrent export rejection", () => {
+    it("shows the server's reason when an export is already running", async () => {
+      const message = "An export is already running for this project.";
+      const response = new Response(JSON.stringify({ error: message }), { status: 409 });
+      mockPost.mockRejectedValueOnce(
+        new (HTTPError as unknown as new (response: Response) => Error)(response),
+      );
+
+      render(<ExportPopover projectId={PROJECT_ID} />);
+      openPopover();
+      fireEvent.click(screen.getByRole("button", { name: "Create Repository" }));
+
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(message));
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(toast.success).not.toHaveBeenCalled();
     });
   });
 

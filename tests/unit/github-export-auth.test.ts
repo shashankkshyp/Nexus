@@ -37,7 +37,7 @@ describe("GitHub Export Endpoints Authorization", () => {
     process.env = { ...originalEnv, NEXUS_CONVEX_INTERNAL_KEY: "test-internal-key" };
     mockUserId = "user_owner_123";
     mockInngestSend.mockResolvedValue({ ids: ["event_cancel_123"] });
-    mockConvexMutation.mockResolvedValue(undefined);
+    mockConvexMutation.mockResolvedValue({ updated: true });
   });
 
   describe("POST /api/github/export/cancel", () => {
