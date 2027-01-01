@@ -10,10 +10,12 @@
 
 import type * as auth from "../auth.js";
 import type * as conversations from "../conversations.js";
+import type * as fileNames from "../fileNames.js";
 import type * as files from "../files.js";
 import type * as presence from "../presence.js";
 import type * as projects from "../projects.js";
 import type * as system from "../system.js";
+import type * as usage from "../usage.js";
 
 import type {
   ApiFromModules,
@@ -24,10 +26,12 @@ import type {
 declare const fullApi: ApiFromModules<{
   auth: typeof auth;
   conversations: typeof conversations;
+  fileNames: typeof fileNames;
   files: typeof files;
   presence: typeof presence;
   projects: typeof projects;
   system: typeof system;
+  usage: typeof usage;
 }>;
 
 /**

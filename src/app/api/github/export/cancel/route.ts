@@ -68,22 +68,27 @@ export async function POST(request: Request) {
     );
   }
 
+  const cancelEventData: { projectId: string; exportRunId?: string } = {
+    projectId,
+    ...(project.exportRunId ? { exportRunId: project.exportRunId } : {}),
+  };
+
   const event = await inngest.send({
     name: "github/export.cancel",
-    data: {
-      projectId,
-    },
+    data: cancelEventData,
   });
 
   await convex.mutation(api.system.updateExportStatus, {
     internalKey,
     projectId: projectId as Id<"projects">,
+    ...(project.exportRunId ? { exportRunId: project.exportRunId } : {}),
     status: "cancelled",
   });
 
   return NextResponse.json({ 
     success: true, 
-    projectId, 
+    projectId,
+    ...(project.exportRunId ? { exportRunId: project.exportRunId } : {}),
     eventId: event.ids[0]
   });
 }

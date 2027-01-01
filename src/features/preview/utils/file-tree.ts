@@ -7,7 +7,10 @@ type FileDoc = Doc<"files">;
 /**
  * Convert flat Convex files to nested FileSystemTree for WebContainer
  */
-export const buildFileTree = (files: FileDoc[]): FileSystemTree => {
+export const buildFileTree = (
+  files: FileDoc[],
+  binaryContents: ReadonlyMap<Id<"_storage">, Uint8Array> = new Map(),
+): FileSystemTree => {
   const tree: FileSystemTree = {};
   const filesMap = new Map(files.map((f) => [f._id, f]));
 
@@ -42,6 +45,8 @@ export const buildFileTree = (files: FileDoc[]): FileSystemTree => {
           if (!current[part] || !("directory" in current[part])) {
             current[part] = { directory: {} };
           }
+        } else if (file.storageId && binaryContents.has(file.storageId)) {
+          current[part] = { file: { contents: binaryContents.get(file.storageId)! } };
         } else if (!file.storageId && file.content !== undefined) {
           current[part] = { file: { contents: file.content } };
         }
@@ -85,11 +90,13 @@ export const getFilePath = (
 
 export interface FileTreeSnapshot {
   files: Map<string, string>;
+  binaryFiles: Map<string, Id<"_storage">>;
   directories: Set<string>;
 }
 
 export interface FileTreeDiff {
   filesToWrite: { path: string; content: string }[];
+  binaryFilesToWrite: { path: string; storageId: Id<"_storage"> }[];
   filesToDelete: string[];
   directoriesToCreate: string[];
   directoriesToDelete: string[];
@@ -103,6 +110,7 @@ export const extractFileTreeSnapshot = (
 ): FileTreeSnapshot => {
   const filesMap = new Map(files.map((f) => [f._id, f]));
   const fileContentMap = new Map<string, string>();
+  const binaryFiles = new Map<string, Id<"_storage">>();
   const dirSet = new Set<string>();
 
   for (const item of files) {
@@ -111,9 +119,10 @@ export const extractFileTreeSnapshot = (
       if (dirPath) {
         dirSet.add(dirPath);
       }
-    } else if (item.type === "file" && !item.storageId && item.content !== undefined) {
+    } else if (item.type === "file" && (item.storageId || item.content !== undefined)) {
       const filePath = getFilePath(item, filesMap);
-      fileContentMap.set(filePath, item.content);
+      if (item.storageId) binaryFiles.set(filePath, item.storageId);
+      else if (item.content !== undefined) fileContentMap.set(filePath, item.content);
 
       // Register all ancestor directories for this file
       const parts = filePath.split("/");
@@ -127,6 +136,7 @@ export const extractFileTreeSnapshot = (
 
   return {
     files: fileContentMap,
+    binaryFiles,
     directories: dirSet,
   };
 };
@@ -140,10 +150,11 @@ export const computeFileTreeDiff = (
 ): FileTreeDiff => {
   const filesToDelete: string[] = [];
   const filesToWrite: { path: string; content: string }[] = [];
+  const binaryFilesToWrite: { path: string; storageId: Id<"_storage"> }[] = [];
 
   // Files deleted
-  for (const [oldPath] of prev.files) {
-    if (!current.files.has(oldPath)) {
+  for (const oldPath of [...prev.files.keys(), ...prev.binaryFiles.keys()]) {
+    if (!current.files.has(oldPath) && !current.binaryFiles.has(oldPath)) {
       filesToDelete.push(oldPath);
     }
   }
@@ -153,6 +164,9 @@ export const computeFileTreeDiff = (
     if (prev.files.get(newPath) !== content) {
       filesToWrite.push({ path: newPath, content });
     }
+  }
+  for (const [path, storageId] of current.binaryFiles) {
+    if (prev.binaryFiles.get(path) !== storageId) binaryFilesToWrite.push({ path, storageId });
   }
 
   // Directories to create (shallowest first)
@@ -167,6 +181,7 @@ export const computeFileTreeDiff = (
 
   return {
     filesToWrite,
+    binaryFilesToWrite,
     filesToDelete,
     directoriesToCreate,
     directoriesToDelete,

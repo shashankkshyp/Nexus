@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
-import { describe, it, expect, vi } from "vitest";
+import { beforeEach, describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent, act } from "@testing-library/react";
+
+const toastError = vi.hoisted(() => vi.fn());
+vi.mock("sonner", () => ({ toast: { error: toastError } }));
+
 import { CreateInput } from "@/features/projects/components/file-explorer/create-input";
 import { RenameInput } from "@/features/projects/components/file-explorer/rename-input";
 
@@ -292,4 +296,108 @@ describe("RenameInput duplicate submission guards", () => {
     expect(onSubmit).toHaveBeenCalledWith("renamed.js");
     expect(onCancel).not.toHaveBeenCalled();
   });
+});
+
+describe.each([
+  ["CreateInput", CreateInput],
+  ["RenameInput", RenameInput],
+])("%s with a name that is not a safe path segment", (_label, Input) => {
+  const onSubmit = vi.fn();
+  const onCancel = vi.fn();
+  const separatorError = 'A name cannot contain "/" or "\\"';
+
+  const renderInput = (defaultValue = "old.ts") => {
+    render(
+      <Input
+        type="file"
+        defaultValue={defaultValue}
+        level={0}
+        onSubmit={onSubmit}
+        onCancel={onCancel}
+      />
+    );
+    return screen.getByRole("textbox");
+  };
+
+  const type = (input: HTMLElement, value: string) =>
+    fireEvent.change(input, { target: { value } });
+
+  beforeEach(() => vi.clearAllMocks());
+
+  it("shows the reason while typing and links it to the field", () => {
+    const input = renderInput();
+    expect(input.getAttribute("aria-invalid")).toBe("false");
+    expect(input.hasAttribute("aria-describedby")).toBe(false);
+
+    type(input, "src/a.ts");
+
+    const message = screen.getByRole("alert");
+    expect(message.textContent).toBe(separatorError);
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(input.getAttribute("aria-describedby")).toBe(message.id);
+
+    type(input, "a.ts");
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(input.getAttribute("aria-invalid")).toBe("false");
+    expect(input.hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  it("stays open on Enter and submits once the name is fixed", () => {
+    const input = renderInput();
+
+    type(input, "src/a.ts");
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
+
+    type(input, "a.ts");
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).toHaveBeenCalledWith("a.ts");
+  });
+
+  it("closes on blur without submitting and says why", () => {
+    const input = renderInput();
+
+    type(input, "src/a.ts");
+    fireEvent.blur(input);
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(toastError).toHaveBeenCalledWith(separatorError);
+  });
+
+  it("cancels quietly on Escape", () => {
+    const input = renderInput();
+
+    type(input, "src/a.ts");
+    fireEvent.keyDown(input, { key: "Escape" });
+    fireEvent.blur(input);
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+});
+
+it("RenameInput still closes on an unchanged name that was stored before the check", () => {
+  const onSubmit = vi.fn();
+
+  render(
+    <RenameInput
+      type="file"
+      defaultValue="src/old.ts"
+      level={0}
+      onSubmit={onSubmit}
+      onCancel={vi.fn()}
+    />
+  );
+
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+  expect(onSubmit).toHaveBeenCalledWith("src/old.ts");
 });

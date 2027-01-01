@@ -5,6 +5,8 @@ import ky from "ky";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
 
+import { aiLimitMessage } from "@/lib/ai-limit-message";
+
 import {
   Dialog,
   DialogContent,
@@ -62,8 +64,8 @@ export const NewProjectDialog = ({
       onOpenChange(false);
       setInput("");
       router.push(`/projects/${projectId}`);
-    } catch {
-      toast.error("Unable to create project");
+    } catch (error) {
+      toast.error(aiLimitMessage(error) ?? "Unable to create project");
     } finally {
       setIsSubmitting(false);
     }

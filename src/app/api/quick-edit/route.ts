@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { openai } from "@ai-sdk/openai";
 
+import { enforceAiRateLimit } from "@/lib/ai-rate-limit";
 import { firecrawl } from "@/lib/firecrawl";
 
 export const quickEditSchema = z.object({
@@ -65,6 +66,9 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+
+    const limited = await enforceAiRateLimit(userId, "quickEdit");
+    if (limited) return limited;
 
     const urls: string[] = instruction.match(URL_REGEX) || [];
     let documentationContext = "";

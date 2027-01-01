@@ -17,9 +17,7 @@ import {
 } from '../../.github/scripts/swoc27/utils.mjs';
 
 function createMockClient(overrides = {}) {
-  return {
-    owner: 'owner',
-    repo: 'repo',
+  return Object.assign(new GitHubClient({ token: 'test-token', owner: 'owner', repo: 'repo' }), {
     acquireRepoLock: vi.fn().mockResolvedValue({ lockRef: SWOC27_LOCK_REF, ownerId: 'run-1' }),
     releaseRepoLock: vi.fn().mockResolvedValue(true),
     getIssue: vi.fn(),
@@ -40,7 +38,21 @@ function createMockClient(overrides = {}) {
     requestReviewers: vi.fn().mockResolvedValue({}),
     getCollaboratorPermission: vi.fn().mockResolvedValue({ permission: 'read' }),
     ...overrides,
-  };
+  });
+}
+
+function expectAcceptedPullRequest(result: Awaited<ReturnType<typeof handlePullRequest>>) {
+  if (!('linkedIssues' in result)) {
+    throw new Error('Expected the pull request to be accepted.');
+  }
+  return result;
+}
+
+function expectRejectedPullRequest(result: Awaited<ReturnType<typeof handlePullRequest>>) {
+  if (!('status' in result) || result.status !== 'rejected') {
+    throw new Error('Expected the pull request to be rejected.');
+  }
+  return result;
 }
 
 describe('SWoC27 utilities', () => {
@@ -424,7 +436,7 @@ describe('SWoC27 PR validation and metadata synchronization', () => {
 
   it('accepts only the assigned contributor and copies the issue labels', async () => {
     const client = createMockClient({ getIssue: vi.fn().mockResolvedValue(validIssue) });
-    const result = await handlePullRequest(client, {
+    const result = expectAcceptedPullRequest(await handlePullRequest(client, {
       action: 'opened',
       pull_request: {
         number: 202,
@@ -435,9 +447,9 @@ describe('SWoC27 PR validation and metadata synchronization', () => {
         assignees: [],
         requested_reviewers: [],
       },
-    });
+    }));
 
-    expect(result.status).toBeUndefined();
+    expect(result).not.toHaveProperty('status');
     expect(result.labelsAdded).toEqual(expect.arrayContaining(['SWoC27', 'Easy', 'frontend']));
     expect(result.reviewerStatus).toBe('requested');
     expect(client.addAssignees).toHaveBeenCalledWith(202, ['alice']);
@@ -446,7 +458,7 @@ describe('SWoC27 PR validation and metadata synchronization', () => {
 
   it('rejects a missing closing reference, comments, labels, and closes the PR', async () => {
     const client = createMockClient();
-    const result = await handlePullRequest(client, {
+    const result = expectRejectedPullRequest(await handlePullRequest(client, {
       pull_request: {
         number: 203,
         state: 'open',
@@ -454,7 +466,7 @@ describe('SWoC27 PR validation and metadata synchronization', () => {
         user: { login: 'alice' },
         labels: [],
       },
-    });
+    }));
 
     expect(result.status).toBe('rejected');
     expect(client.ensureLabel).toHaveBeenCalledWith('invalid-contribution', expect.any(Object));
@@ -468,7 +480,7 @@ describe('SWoC27 PR validation and metadata synchronization', () => {
     const client = createMockClient({
       getIssue: vi.fn().mockImplementation(async (number) => ({ ...validIssue, number })),
     });
-    const result = await handlePullRequest(client, {
+    const result = expectAcceptedPullRequest(await handlePullRequest(client, {
       pull_request: {
         number: 203,
         state: 'open',
@@ -478,7 +490,7 @@ describe('SWoC27 PR validation and metadata synchronization', () => {
         assignees: [],
         requested_reviewers: [],
       },
-    });
+    }));
 
     expect(result.linkedIssues).toEqual(['owner/repo#101', 'owner/repo#102']);
     expect(client.getIssue).toHaveBeenCalledTimes(2);
@@ -489,17 +501,17 @@ describe('SWoC27 PR validation and metadata synchronization', () => {
       getIssue: vi.fn()
         .mockResolvedValueOnce({
           ...validIssue,
-          labels: ['SWoC27', 'Medium', 'bug'],
+          labels: ['SWoC27', 'Medium', 'bug', 'claimed'],
           assignees: [{ login: 'alice' }, { login: 'bob' }],
         })
         .mockResolvedValueOnce({
           ...validIssue,
           number: 102,
-          labels: ['SWoC27', 'Medium', 'backend'],
+          labels: ['SWoC27', 'Medium', 'backend', 'claimed'],
           assignees: [{ login: 'bob' }, { login: 'charlie' }],
         }),
     });
-    const result = await handlePullRequest(client, {
+    const result = expectAcceptedPullRequest(await handlePullRequest(client, {
       pull_request: {
         number: 203,
         state: 'open',
@@ -509,17 +521,17 @@ describe('SWoC27 PR validation and metadata synchronization', () => {
         assignees: [{ login: 'manual-user' }],
         requested_reviewers: [],
       },
-    });
+    }));
 
-    expect(result.labelsAdded).toEqual(['SWoC27', 'Medium', 'bug', 'backend']);
+    expect(result.labelsAdded).toEqual(['SWoC27', 'Medium', 'bug', 'claimed', 'backend']);
     expect(result.assigneesAdded).toEqual(['alice', 'bob', 'charlie']);
-    expect(client.addLabels).toHaveBeenCalledWith(203, ['SWoC27', 'Medium', 'bug', 'backend']);
+    expect(client.addLabels).toHaveBeenCalledWith(203, ['SWoC27', 'Medium', 'bug', 'claimed', 'backend']);
     expect(client.addAssignees).toHaveBeenCalledWith(203, ['alice', 'bob', 'charlie']);
     expect(client.removeLabel).not.toHaveBeenCalled();
     expect(client.removeAssignees).not.toHaveBeenCalled();
   });
 
-  it('reads fully-qualified linked issues from their own repository', async () => {
+  it('validates fully-qualified linked issues without syncing cross-repository metadata', async () => {
     const client = createMockClient({
       getIssue: vi.fn().mockResolvedValue(validIssue),
       getIssueInRepository: vi.fn().mockResolvedValue({
@@ -529,7 +541,7 @@ describe('SWoC27 PR validation and metadata synchronization', () => {
         assignees: [{ login: 'external-assignee' }],
       }),
     });
-    const result = await handlePullRequest(client, {
+    const result = expectAcceptedPullRequest(await handlePullRequest(client, {
       pull_request: {
         number: 204,
         state: 'open',
@@ -539,23 +551,17 @@ describe('SWoC27 PR validation and metadata synchronization', () => {
         assignees: [],
         requested_reviewers: [],
       },
-    });
+    }));
 
     expect(result.linkedIssues).toEqual(['owner/repo#101', 'other/project#5']);
     expect(client.getIssueInRepository).toHaveBeenCalledWith('other', 'project', 5);
-    expect(client.addLabels).toHaveBeenCalledWith(204, [
-      'SWoC27',
-      'Easy',
-      'frontend',
-      'claimed',
-      'external-label',
-    ]);
-    expect(client.addAssignees).toHaveBeenCalledWith(204, ['alice', 'external-assignee']);
+    expect(client.addLabels).toHaveBeenCalledWith(204, ['SWoC27', 'Easy', 'frontend', 'claimed']);
+    expect(client.addAssignees).toHaveBeenCalledWith(204, ['alice']);
   });
 
   it('rejects PR authors who are not assigned to a linked issue', async () => {
     const client = createMockClient({ getIssue: vi.fn().mockResolvedValue(validIssue) });
-    const result = await handlePullRequest(client, {
+    const result = expectRejectedPullRequest(await handlePullRequest(client, {
       pull_request: {
         number: 204,
         state: 'open',
@@ -563,7 +569,7 @@ describe('SWoC27 PR validation and metadata synchronization', () => {
         user: { login: 'mallory' },
         labels: [],
       },
-    });
+    }));
 
     expect(result.status).toBe('rejected');
     expect(result.reason).toContain('@mallory');
@@ -574,7 +580,7 @@ describe('SWoC27 PR validation and metadata synchronization', () => {
     const client = createMockClient({
       getIssue: vi.fn().mockRejectedValue(new GitHubApiError('Not found', 404)),
     });
-    const result = await handlePullRequest(client, {
+    const result = expectRejectedPullRequest(await handlePullRequest(client, {
       pull_request: {
         number: 205,
         state: 'open',
@@ -582,7 +588,7 @@ describe('SWoC27 PR validation and metadata synchronization', () => {
         user: { login: 'alice' },
         labels: [],
       },
-    });
+    }));
 
     expect(result.status).toBe('rejected');
     expect(result.reason).toContain('does not exist');
