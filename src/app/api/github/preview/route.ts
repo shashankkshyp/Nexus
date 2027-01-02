@@ -2,11 +2,13 @@ import { z } from "zod";
 import { NextResponse } from "next/server";
 import { auth, clerkClient } from "@clerk/nextjs/server";
 import { Octokit } from "octokit";
+import { getGitHubImportSelection } from "@/features/projects/inngest/github-import-paths";
 
 import { parseGitHubUrl } from "@/app/api/github/import/route";
 
 const requestSchema = z.object({
   url: z.string().trim().min(1, "URL is required"),
+  selectedPath: z.string().optional(),
 });
 
 export async function POST(request: Request) {
@@ -34,7 +36,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const { url } = parseResult.data;
+  const { url, selectedPath } = parseResult.data;
 
   let owner: string;
   let repo: string;
@@ -74,10 +76,11 @@ export async function POST(request: Request) {
 
     const defaultBranch = repoData.default_branch || "main";
 
-    // 2. Fetch shallow/initial tree for expected file scope
+    // 2. Fetch repository tree and calculate selected file scope
     let fileCount = 0;
     let sampleFiles: string[] = [];
     let truncated = false;
+    let directories: string[] = [];
 
     try {
       const { data: treeData } = await octokit.rest.git.getTree({
@@ -87,17 +90,43 @@ export async function POST(request: Request) {
         recursive: "1",
       });
 
-      if (treeData && Array.isArray(treeData.tree)) {
-        const blobs = treeData.tree.filter((item) => item.type === "blob");
-        fileCount = blobs.length;
-        sampleFiles = blobs.slice(0, 8).map((item) => item.path || "");
-        truncated = Boolean(treeData.truncated);
+      const tree = treeData.tree || [];
+      truncated = Boolean(treeData.truncated);
+
+      directories = tree
+        .filter((item) => item.type === "tree" && item.path)
+        .map((item) => item.path!)
+        .sort();
+
+      if (selectedPath && truncated) {
+        return NextResponse.json(
+          {
+            error:
+              "The repository tree is too large to validate this folder selection. Please try importing the entire repository.",
+          },
+          { status: 400 }
+        );
       }
-    } catch {
-      // If fetching the tree fails (e.g. empty repo or branch sha not ready), fallback gracefully
-      fileCount = 0;
-      sampleFiles = [];
-    }
+
+      const selection = getGitHubImportSelection(tree, selectedPath);
+
+      fileCount = selection.files.length;
+      sampleFiles = selection.files
+        .slice(0, 8)
+        .map((item) => item.path);
+        } catch (error) {
+          if (selectedPath) {
+            return NextResponse.json(
+              {
+                error:
+                  error instanceof Error
+                    ? error.message
+                    : "Unable to validate the selected directory.",
+              },
+              { status: 400 }
+            );
+          }
+        }
 
     return NextResponse.json({
       success: true,
@@ -109,6 +138,7 @@ export async function POST(request: Request) {
       fileCount,
       sampleFiles,
       truncated,
+      directories,
     });
   } catch (error: unknown) {
     const err = error as Record<string, unknown>;

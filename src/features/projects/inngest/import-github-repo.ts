@@ -2,6 +2,7 @@ import ky from "ky";
 import { Octokit } from "octokit";
 import { isBinaryFile } from "isbinaryfile";
 import { NonRetriableError } from "inngest";
+import { getGitHubImportSelection } from "./github-import-paths";
 
 import { convex } from "@/lib/convex-client";
 import { inngest } from "@/inngest/client";
@@ -21,6 +22,8 @@ interface ImportGithubRepoEvent {
   repo: string;
   projectId: Id<"projects">;
   userId: string;
+  selectedPath?: string;
+  defaultBranch: string;
 }
 
 // Configurable constants for chunking and concurrency
@@ -75,7 +78,7 @@ export const importGithubRepo = inngest.createFunction(
   },
   { event: "github/import.repo" },
   async ({ event, step }) => {
-    const { owner, repo, projectId, userId } =
+    const { owner, repo, projectId, userId, selectedPath, defaultBranch } =
       event.data as ImportGithubRepoEvent;
 
     const internalKey = process.env.NEXUS_CONVEX_INTERNAL_KEY;
@@ -96,7 +99,30 @@ export const importGithubRepo = inngest.createFunction(
     const githubToken = await resolveUserGithubToken(userId);
     const octokit = new Octokit({ auth: githubToken });
 
-    // Cleanup any existing files in the project
+    const tree = await step.run("fetch-repo-tree", async () => {
+      return await withExponentialBackoff(async () => {
+        const { data } = await octokit.rest.git.getTree({
+          owner,
+          repo,
+          tree_sha: defaultBranch,
+          recursive: "1",
+        });
+
+        if (selectedPath && data.truncated) {
+          throw new NonRetriableError(
+            "The repository tree is too large to validate the selected folder."
+          );
+        }
+
+        return data;
+      });
+    });
+    const selection = getGitHubImportSelection(
+      tree.tree,
+      selectedPath,
+    );
+
+    // Cleanup only after the selected directory has been validated.
     await step.run("cleanup-project", async () => {
       await convex.mutation(api.system.cleanup, {
         internalKey,
@@ -104,33 +130,8 @@ export const importGithubRepo = inngest.createFunction(
       });
     });
 
-    const tree = await step.run("fetch-repo-tree", async () => {
-      return await withExponentialBackoff(async () => {
-        try {
-          const { data } = await octokit.rest.git.getTree({
-            owner,
-            repo,
-            tree_sha: "main",
-            recursive: "1",
-          });
-
-          return data;
-        } catch {
-          // Fallback to master branch
-          const { data } = await octokit.rest.git.getTree({
-            owner,
-            repo,
-            tree_sha: "master",
-            recursive: "1",
-          });
-
-          return data;
-        }
-      });
-    });
-
     // Sort folders by depth so parents are created before children
-    const folders = tree.tree
+    const folders = selection.folders
       .filter((item) => item.type === "tree" && item.path)
       .sort((a, b) => {
         const aDepth = a.path ? a.path.split("/").length : 0;
@@ -165,10 +166,9 @@ export const importGithubRepo = inngest.createFunction(
     });
 
     // Get all files (blobs) from the tree
-    const allFiles = tree.tree.filter(
+    const allFiles = selection.files.filter(
       (item) => item.type === "blob" && item.path && item.sha,
     );
-
     const totalFiles = allFiles.length;
     const totalBatches = Math.max(1, Math.ceil(totalFiles / IMPORT_BATCH_SIZE));
 

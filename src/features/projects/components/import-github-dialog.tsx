@@ -34,6 +34,7 @@ export interface RepositoryPreviewData {
   fileCount?: number;
   sampleFiles?: string[];
   truncated?: boolean;
+  directories: string[];
 }
 
 interface ImportGithubDialogProps {
@@ -51,6 +52,8 @@ export const ImportGithubDialog = ({
   const [requiresGithubConnection, setRequiresGithubConnection] = useState(false);
   const [previewData, setPreviewData] = useState<RepositoryPreviewData | null>(null);
   const [isImporting, setIsImporting] = useState(false);
+  const [selectedPath, setSelectedPath] = useState("");
+  const [isLoadingSelection, setIsLoadingSelection] = useState(false);
   const isImportingRef = useRef(false);
 
   const form = useForm({
@@ -73,6 +76,7 @@ export const ImportGithubDialog = ({
 
         setRequestError(null);
         setRequiresGithubConnection(false);
+        setSelectedPath("");
         setPreviewData(preview);
       } catch (error) {
         if (error instanceof HTTPError) {
@@ -107,6 +111,40 @@ export const ImportGithubDialog = ({
     },
   });
 
+  const handleDirectoryChange = async (path: string) => {
+  setSelectedPath(path);
+  setRequestError(null);
+  setIsLoadingSelection(true);
+
+  try {
+    const url = form.getFieldValue("url");
+
+    const preview = await ky
+      .post("/api/github/preview", {
+        json: { url, selectedPath: path },
+      })
+      .json<RepositoryPreviewData & { success: boolean }>();
+
+    setPreviewData(preview);
+    setSelectedPath(path);
+  } catch (error) {
+    setSelectedPath(selectedPath);
+    if (error instanceof HTTPError) {
+      const body = await error.response
+        .json<{ error?: string }>()
+        .catch(() => ({}));
+
+      setRequestError(
+        body.error || "Unable to preview the selected directory."
+      );
+    } else {
+      setRequestError("Unable to preview the selected directory.");
+    }
+  } finally {
+    setIsLoadingSelection(false);
+  }
+};
+
   const handleConfirmImport = async () => {
     if (isImportingRef.current) return;
     isImportingRef.current = true;
@@ -118,7 +156,7 @@ export const ImportGithubDialog = ({
     try {
       const { projectId } = await ky
         .post("/api/github/import", {
-          json: { url },
+          json: { url, selectedPath },
         })
         .json<{
           success: boolean;
@@ -165,6 +203,8 @@ export const ImportGithubDialog = ({
     onOpenChange(isOpen);
     if (!isOpen) {
       setPreviewData(null);
+      setSelectedPath("");
+      setIsLoadingSelection(false);
       setRequestError(null);
       setRequiresGithubConnection(false);
       setIsImporting(false);
@@ -232,6 +272,34 @@ export const ImportGithubDialog = ({
               </div>
             </div>
 
+            <div className="flex flex-col gap-2">
+              <label htmlFor="github-directory" className="text-sm font-medium">
+                Select repository folder
+              </label>
+
+              <select
+                id="github-directory"
+                value={selectedPath}
+                onChange={(e) => handleDirectoryChange(e.target.value)}
+                disabled={isImporting || isLoadingSelection}
+                className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+              >
+                <option value="">Entire repository</option>
+
+                {(previewData.directories ?? []).map((directory) => (
+                  <option key={directory} value={directory}>
+                    {directory}/
+                  </option>
+                ))}
+              </select>
+
+              {isLoadingSelection && (
+                <p className="text-xs text-muted-foreground">
+                  Updating folder preview...
+                </p>
+              )}
+            </div>
+
             {previewData.sampleFiles && previewData.sampleFiles.length > 0 && (
               <div className="flex flex-col gap-1.5">
                 <span className="text-xs font-medium text-muted-foreground">
@@ -272,9 +340,10 @@ export const ImportGithubDialog = ({
               <Button
                 type="button"
                 variant="outline"
-                disabled={isImporting}
+                disabled={isImporting || isLoadingSelection}
                 onClick={() => {
                   setPreviewData(null);
+                  setSelectedPath("");
                   setRequestError(null);
                 }}
               >
@@ -285,14 +354,14 @@ export const ImportGithubDialog = ({
                 <Button
                   type="button"
                   variant="ghost"
-                  disabled={isImporting}
+                  disabled={isImporting || isLoadingSelection}
                   onClick={() => handleResetDialog(false)}
                 >
                   Cancel
                 </Button>
                 <Button
                   type="button"
-                  disabled={isImporting}
+                  disabled={isImporting || isLoadingSelection || !!requestError}
                   onClick={handleConfirmImport}
                 >
                   {isImporting ? (
