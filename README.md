@@ -247,6 +247,40 @@ Starts the Next.js frontend and App Router API at [http://localhost:3000](http:/
 
 ---
 
+## 🧭 First-Session Walkthrough
+
+Once all three local services are running and you sign in at [http://localhost:3000](http://localhost:3000), follow these steps to run through Nexus's core IDE workflows.
+
+### 1. Create or Open a Project
+- From the projects dashboard, open an existing project from the list (or press `Ctrl+K` / `Cmd+K` to search all projects).
+- To start fresh, click **New** to create an empty project, or open **New** / the AI prompt dialog (**Ask Nexus to build...**) to scaffold one with the AI assistant. You can also choose **Import** to clone a GitHub repository. *(AI scaffolding requires `OPENAI_API_KEY` and the running Inngest dev server; GitHub import requires a linked GitHub account — see [Step 3](#step-3-github-oauth-through-clerk-for-github-import--export) and [Step 5](#step-5-openai-configuration).)*
+
+### 2. Edit and Save a File
+- Use the file explorer on the left to create, rename, or open files in tabs.
+- Edit code in the CodeMirror editor. Unsaved changes are marked dirty and **auto-save** after a short pause (1.5 seconds).
+- To save immediately, click **Save** in the editor status bar or press `Ctrl+S` (Windows/Linux) / `Cmd+S` (macOS). See [Keyboard Shortcuts](docs/keyboard-shortcuts.md) for the full list.
+
+### 3. Use AI Chat or Quick Edit
+> **Prerequisites:** `OPENAI_API_KEY` configured in `.env.local`, `NEXUS_CONVEX_INTERNAL_KEY` matching in both `.env.local` and Convex, and the local Inngest dev server running (`npx inngest-cli@latest dev`). Adding URLs in prompts requires optional `FIRECRAWL_API_KEY`.
+
+- **Assistant Chat:** In the conversation sidebar, type a request in **Ask Nexus anything...** and send it. The agent can inspect project files, apply edits, and stream execution activity into the sidebar.
+- **Quick Edit (`Ctrl+K` / `Cmd+K`):** Select code in the editor, press `Ctrl+K` / `Cmd+K`, and enter an instruction to rewrite the selection in place.
+
+### 4. Run the Preview and Terminal
+- Switch to the **Preview** panel (desktop Chromium-based browser on `http://localhost:3000` recommended; see [Browser and WebContainer Troubleshooting Guide](docs/browser-webcontainer-troubleshooting.md)).
+- WebContainer boots, installs dependencies, and starts your dev server automatically, displaying the app in the preview frame and streaming logs to the embedded **Terminal**.
+- Use the terminal toolbar buttons to **Interrupt foreground process**, **Clear terminal**, or toggle the terminal pane. Click the preview settings button to customize install/dev commands or environment variables (see [WebContainer Preview Settings](docs/webcontainer-preview-settings.md)).
+- Never paste production secrets into files or environment settings that you plan to export to a public repository.
+
+### 5. Export to GitHub
+> **Prerequisites:** GitHub OAuth enabled in Clerk with `repo` and `read:user` scopes, and your GitHub account connected in your user profile ([Step 3](#step-3-github-oauth-through-clerk-for-github-import--export)).
+
+- Click **Export** in the editor header to open the **Export to GitHub** popover.
+- Enter a **repository name**, choose **public** or **private** visibility, add an optional description, and click **Create Repository**.
+- Progress updates appear live in the popover. If an export fails or your GitHub token is missing, reconnect GitHub in your profile settings and consult the [GitHub Import and Export Troubleshooting Matrix](docs/github-import-export-troubleshooting.md).
+
+---
+
 ## 🧪 Testing and Quality Checks
 
 Nexus maintains two distinct testing suites to verify code quality and protect against regressions:
