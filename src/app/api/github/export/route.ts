@@ -65,10 +65,23 @@ export async function POST(request: Request) {
     );
   }
 
-  const body = await request.json();
-  const parsed = requestSchema.parse(body);
-  const projectId = parsed.projectId;
-  const mode: "create" | "sync" = parsed.mode ?? "create";
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+
+  const parsed = requestSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: "Invalid request body" },
+      { status: 400 }
+    );
+  }
+
+  const { projectId } = parsed.data;
+  const mode: "create" | "sync" = parsed.data.mode ?? "create";
 
   const project = await convex.query(api.system.getProjectById, {
     internalKey,
@@ -155,16 +168,16 @@ export async function POST(request: Request) {
           repoName: linkedRepoName!,
           expectedRepoId: project.exportRepoId,
           expectedBranch: project.exportRepoBranch,
-          commitMessage: parsed.commitMessage,
+          commitMessage: parsed.data.commitMessage,
           userId,
         }
       : {
           projectId,
           exportRunId,
           mode: "create" as const,
-          repoName: parsed.repoName!,
-          visibility: parsed.visibility,
-          description: parsed.description,
+          repoName: parsed.data.repoName!,
+          visibility: parsed.data.visibility,
+          description: parsed.data.description,
           userId,
         };
 
