@@ -21,6 +21,7 @@ interface ImportGithubRepoEvent {
   repo: string;
   projectId: Id<"projects">;
   userId: string;
+  importAttemptId?: string;
 }
 
 // Configurable constants for chunking and concurrency

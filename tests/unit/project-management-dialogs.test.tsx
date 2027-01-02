@@ -169,7 +169,7 @@ describe("GitHub import dialog", () => {
       await waitFor(() => expect(mockPost).toHaveBeenNthCalledWith(
         2,
         "/api/github/import",
-        { json: { url } },
+        { json: { url, importAttemptId: expect.any(String) } },
       ));
       await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/projects/project_imported"));
       expect(onOpenChange).toHaveBeenCalledWith(false);

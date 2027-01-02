@@ -1422,18 +1422,60 @@ export const createProject = mutation({
     internalKey: v.string(),
     name: v.string(),
     ownerId: v.string(),
+    importAttemptId: v.string(),
   },
   handler: async (ctx, args) => {
     validateInternalKey(args.internalKey);
+
+    // A repeated request for the same attempt gets the project it already made.
+    const existing = await ctx.db
+      .query("projects")
+      .withIndex("by_owner_import_attempt", (q) =>
+        q.eq("ownerId", args.ownerId).eq("importAttemptId", args.importAttemptId),
+      )
+      .first();
+
+    if (existing) return existing._id;
 
     const projectId = await ctx.db.insert("projects", {
       name: args.name,
       ownerId: args.ownerId,
       updatedAt: Date.now(),
       importStatus: "importing",
+      importAttemptId: args.importAttemptId,
     });
 
     return projectId;
+  },
+});
+
+/** Removes the project of an import that could not be dispatched. */
+export const discardImport = mutation({
+  args: {
+    internalKey: v.string(),
+    projectId: v.id("projects"),
+  },
+  handler: async (ctx, args) => {
+    validateInternalKey(args.internalKey);
+
+    const project = await ctx.db.get("projects", args.projectId);
+
+    // The event can arrive even though sending it reported an error, so an
+    // import that has already started is left alone.
+    if (project?.importStatus !== "importing" || project.importProgress) {
+      return { discarded: false };
+    }
+
+    const file = await ctx.db
+      .query("files")
+      .withIndex("by_project", (q) => q.eq("projectId", args.projectId))
+      .first();
+
+    if (file) return { discarded: false };
+
+    await ctx.db.delete("projects", args.projectId);
+
+    return { discarded: true };
   },
 });
 
