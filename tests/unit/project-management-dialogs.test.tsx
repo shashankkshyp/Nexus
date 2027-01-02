@@ -515,7 +515,7 @@ describe("project dialog initial focus", () => {
     fireEvent.change(screen.getByLabelText("Development command"), {
       target: { value: "pnpm dev" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
     await waitFor(() => {
       expect(mockUpdateProjectSettings).toHaveBeenCalledWith({

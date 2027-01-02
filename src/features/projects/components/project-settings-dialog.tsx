@@ -44,11 +44,33 @@ export const ProjectSettingsDialog = ({
   const [isDeleting, setIsDeleting] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [installCommand, setInstallCommand] = useState(project?.settings?.installCommand ?? "");
-  const [devCommand, setDevCommand] = useState(project?.settings?.devCommand ?? "");
+  const [installCommand, setInstallCommand] = useState("");
+  const [devCommand, setDevCommand] = useState("");
+  // The values last loaded from or saved to the project; edits are compared against these.
+  const [savedCommands, setSavedCommands] = useState({ installCommand: "", devCommand: "" });
 
-  const currentInstallCommand = project?.settings?.installCommand ?? "";
-  const currentDevCommand = project?.settings?.devCommand ?? "";
+  // The parent opens the dialog through the `open` prop, so onOpenChange(true) never runs.
+  // Reload the saved values each time the dialog opens, and once the project has loaded.
+  const syncKey = open && project ? projectId : null;
+  const [syncedKey, setSyncedKey] = useState<string | null>(null);
+  if (syncKey !== syncedKey) {
+    setSyncedKey(syncKey);
+    if (project) {
+      const latest = {
+        installCommand: project.settings?.installCommand ?? "",
+        devCommand: project.settings?.devCommand ?? "",
+      };
+      setInstallCommand(latest.installCommand);
+      setDevCommand(latest.devCommand);
+      setSavedCommands(latest);
+      setSaved(false);
+    }
+  }
+
+  const isDirty =
+    installCommand.trim() !== savedCommands.installCommand.trim() ||
+    devCommand.trim() !== savedCommands.devCommand.trim();
+  const canSave = Boolean(project) && isDirty && !isSaving;
 
   const handleDelete = async () => {
     setIsDeleting(true);
@@ -68,7 +90,12 @@ export const ProjectSettingsDialog = ({
   };
 
   const handleSave = async () => {
-    if (!project) return;
+    if (!project || !canSave) return;
+
+    const nextCommands = {
+      installCommand: installCommand.trim(),
+      devCommand: devCommand.trim(),
+    };
 
     setIsSaving(true);
     setSaved(false);
@@ -77,10 +104,10 @@ export const ProjectSettingsDialog = ({
         id: projectId,
         settings: {
           ...project.settings,
-          installCommand: installCommand.trim(),
-          devCommand: devCommand.trim(),
+          ...nextCommands,
         },
       });
+      setSavedCommands(nextCommands);
       setSaved(true);
     } catch (error) {
       const message =
@@ -91,18 +118,9 @@ export const ProjectSettingsDialog = ({
     }
   };
 
-  const handleOpenChange = (nextOpen: boolean) => {
-    if (nextOpen) {
-      setInstallCommand(currentInstallCommand);
-      setDevCommand(currentDevCommand);
-      setSaved(false);
-    }
-    onOpenChange(nextOpen);
-  };
-
   return (
     <>
-      <Dialog open={open} onOpenChange={handleOpenChange}>
+      <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <div className="flex items-center gap-2">
@@ -159,8 +177,8 @@ export const ProjectSettingsDialog = ({
                 />
               </div>
               <div className="flex items-center gap-3">
-                <Button size="sm" onClick={handleSave} disabled={!project || isSaving}>
-                  {isSaving ? "Saving..." : "Save settings"}
+                <Button size="sm" onClick={handleSave} disabled={!canSave}>
+                  {isSaving ? "Saving..." : isDirty ? "Save changes" : "Save settings"}
                 </Button>
                 {saved && (
                   <span
