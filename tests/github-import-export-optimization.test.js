@@ -36,6 +36,11 @@ function loadTsModule(relPath) {
     if (id === "./utils") {
       return loadTsModule("src/features/projects/inngest/utils.ts");
     }
+    if (id === "./github-import-paths") {
+      return loadTsModule(
+        "src/features/projects/inngest/github-import-paths.ts"
+      );
+    }
     if (id.endsWith("convex/fileNames")) {
       return loadTsModule("convex/fileNames.ts");
     }

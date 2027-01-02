@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { NextResponse } from "next/server";
 import { auth, clerkClient } from "@clerk/nextjs/server";
+import { Octokit } from "octokit";
+import { getGitHubImportSelection } from "@/features/projects/inngest/github-import-paths";
 
 import { convex } from "@/lib/convex-client";
 import { inngest } from "@/inngest/client";
@@ -9,6 +11,7 @@ import { api } from "../../../../../convex/_generated/api";
 
 const requestSchema = z.object({
   url: z.string().trim().min(1, "URL is required"),
+  selectedPath: z.string().optional(),
 });
 
 const GITHUB_NAME_REGEX = /^[a-zA-Z0-9_.-]+$/;
@@ -104,7 +107,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const { url } = parseResult.data;
+  const { url, selectedPath } = parseResult.data;
 
   let owner: string;
   let repo: string;
@@ -133,6 +136,57 @@ export async function POST(request: Request) {
     );
   }
 
+  const octokit = new Octokit({ auth: githubToken });
+
+  let tree;
+  let defaultBranch: string;
+
+  try {
+    const { data: repoData } = await octokit.rest.repos.get({
+      owner,
+      repo,
+    });
+
+    defaultBranch = repoData.default_branch;
+
+    const response = await octokit.rest.git.getTree({
+      owner,
+      repo,
+      tree_sha: defaultBranch,
+      recursive: "true",
+    });
+
+    tree = response.data.tree;
+    if (selectedPath && response.data.truncated) {
+      return NextResponse.json(
+        {
+          error:
+            "The repository tree is too large to validate this folder selection. Please try importing the entire repository.",
+        },
+        { status: 400 }
+      );
+    }
+  } catch {
+    return NextResponse.json(
+      { error: "Unable to read the repository tree." },
+      { status: 400 }
+    );
+  }
+
+  try {
+    getGitHubImportSelection(tree, selectedPath);
+  } catch (error) {
+    return NextResponse.json(
+      {
+        error:
+          error instanceof Error
+            ? error.message
+            : "Invalid directory selection.",
+      },
+      { status: 400 }
+    );
+  }
+
   const internalKey = process.env.NEXUS_CONVEX_INTERNAL_KEY;
 
   if (!internalKey) {
@@ -155,6 +209,8 @@ export async function POST(request: Request) {
       repo,
       projectId,
       userId,
+      selectedPath,
+      defaultBranch
     },
   });
 

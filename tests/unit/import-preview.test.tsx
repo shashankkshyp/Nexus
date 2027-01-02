@@ -177,10 +177,9 @@ describe("GitHub Import Preview & Confirmation Flow (Issue #128)", () => {
 
     await waitFor(() => {
       expect(mockPost).toHaveBeenCalledWith("/api/github/import", {
-        json: { url: repoUrl },
+        json: { url: repoUrl, selectedPath: "" },
       });
     });
-
     await waitFor(() => {
       expect(mockToast.success).toHaveBeenCalledWith("Importing repository...");
       expect(mockPush).toHaveBeenCalledWith("/projects/project_react_123");
