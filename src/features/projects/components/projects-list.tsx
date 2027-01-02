@@ -2,14 +2,11 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { FaGithub } from "react-icons/fa";
 import { formatDistanceToNow } from "date-fns";
 import {
   AlertCircleIcon,
   ArrowRightIcon,
   FolderPlusIcon,
-  GlobeIcon,
-  Loader2Icon,
   MoreVerticalIcon,
   RefreshCwIcon,
   Trash2Icon,
@@ -31,24 +28,10 @@ import { useProject, useProjectsPartial, useDeleteProject } from "../hooks/use-p
 import { useSelectedProjectStore } from "../store/use-selected-project-store";
 import { resolveProjectsListState } from "../utils/projects-list-state";
 import { DeleteProjectDialog } from "./delete-project-dialog";
+import { ProjectImportStatusIcon } from "./project-import-status";
 
 const formatTimestamp = (timestamp: number) => {
   return formatDistanceToNow(new Date(timestamp), { addSuffix: true });
-};
-
-const getProjectIcon = (project: Doc<"projects">) => {
-  if (project.importStatus === "completed")
-    return <FaGithub className="size-3.5 text-muted-foreground" />;
-
-  if (project.importStatus === "failed")
-    return <AlertCircleIcon className="size-3.5 text-muted-foreground" />;
-
-  if (project.importStatus === "importing")
-    return (
-      <Loader2Icon className="size-3.5 text-muted-foreground animate-spin" />
-    );
-
-  return <GlobeIcon className="size-3.5 text-muted-foreground" />;
 };
 
 interface ProjectsListProps {
@@ -88,7 +71,10 @@ const ContinueCard = ({
           >
             <div className="flex items-center justify-between w-full">
               <div className="flex items-center gap-2">
-                {getProjectIcon(data)}
+                <ProjectImportStatusIcon
+                  importStatus={data.importStatus}
+                  className="size-3.5"
+                />
                 <span className="font-medium truncate">{data.name}</span>
               </div>
               <ArrowRightIcon className="size-4 text-muted-foreground group-hover:translate-x-0.5 transition-transform" />
@@ -144,7 +130,10 @@ const ProjectItem = ({
         className="text-sm text-foreground/60 font-medium hover:text-foreground flex items-center justify-between flex-1 min-w-0 pr-2"
       >
         <div className="flex items-center gap-2 truncate">
-          {getProjectIcon(data)}
+          <ProjectImportStatusIcon
+            importStatus={data.importStatus}
+            className="size-3.5"
+          />
           <span className="truncate">{data.name}</span>
         </div>
         <span className="text-xs text-muted-foreground group-hover:text-foreground/60 transition-colors shrink-0">

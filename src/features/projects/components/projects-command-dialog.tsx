@@ -2,8 +2,7 @@
 
 import { Component, ReactNode, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { FaGithub } from "react-icons/fa";
-import { AlertCircleIcon, GlobeIcon, Loader2Icon, Trash2Icon } from "lucide-react";
+import { AlertCircleIcon, Loader2Icon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -22,6 +21,7 @@ import {
 } from "../hooks/use-projects";
 import { Doc } from "../../../../convex/_generated/dataModel";
 import { DeleteProjectDialog } from "./delete-project-dialog";
+import { ProjectImportStatusIcon } from "./project-import-status";
 
 interface ProjectsCommandDialogProps {
   open: boolean;
@@ -74,21 +74,6 @@ class ProjectsErrorBoundary extends Component<
   }
 }
 
-const getProjectIcon = (project: Doc<"projects">) => {
-  if (project.importStatus === "completed")
-    return <FaGithub className="size-4 text-muted-foreground" />;
-
-  if (project.importStatus === "failed")
-    return <AlertCircleIcon className="size-4 text-muted-foreground" />;
-
-  if (project.importStatus === "importing")
-    return (
-      <Loader2Icon className="size-4 text-muted-foreground animate-spin" />
-    );
-
-  return <GlobeIcon className="size-4 text-muted-foreground" />;
-};
-
 const ProjectsCommandContent = ({
   open,
   search,
@@ -137,7 +122,10 @@ const ProjectsCommandContent = ({
           className="group flex items-center justify-between"
         >
           <div className="flex items-center gap-2 truncate">
-            {getProjectIcon(project)}
+            <ProjectImportStatusIcon
+              importStatus={project.importStatus}
+              className="size-4"
+            />
             <span className="truncate">{project.name}</span>
           </div>
           <Button
