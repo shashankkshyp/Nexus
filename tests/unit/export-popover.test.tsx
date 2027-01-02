@@ -59,7 +59,11 @@ interface MockProject {
   _id: Id<"projects">;
   name: string;
   exportStatus?: "exporting" | "completed" | "failed" | "cancelled";
+  exportMode?: "create" | "sync";
   exportRepoUrl?: string;
+  exportRepoOwner?: string;
+  exportRepoName?: string;
+  exportRepoBranch?: string;
   exportProgress?: MockProjectProgress;
   updatedAt?: number;
 }
@@ -69,6 +73,9 @@ let currentProjectMock: MockProject | null = null;
 vi.mock("@/features/projects/hooks/use-projects", () => ({
   useProject: () => currentProjectMock,
 }));
+
+import { HTTPError } from "ky";
+import { toast } from "sonner";
 
 import { ExportPopover } from "@/features/projects/components/export-popover";
 import { Id } from "@/../convex/_generated/dataModel";
@@ -91,7 +98,7 @@ describe("ExportPopover - Issue #85: Persisted export failure details in retry U
 
   const openPopover = () => {
     act(() => {
-      const trigger = screen.getByText("Export");
+      const trigger = screen.getByRole("button", { name: "Export" });
       fireEvent.click(trigger);
     });
   };
@@ -620,6 +627,24 @@ describe("ExportPopover - Issue #85: Persisted export failure details in retry U
     });
   });
 
+  describe("Issue #296: Concurrent export rejection", () => {
+    it("shows the server's reason when an export is already running", async () => {
+      const message = "An export is already running for this project.";
+      const response = new Response(JSON.stringify({ error: message }), { status: 409 });
+      mockPost.mockRejectedValueOnce(
+        new (HTTPError as unknown as new (response: Response) => Error)(response),
+      );
+
+      render(<ExportPopover projectId={PROJECT_ID} />);
+      openPopover();
+      fireEvent.click(screen.getByRole("button", { name: "Create Repository" }));
+
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(message));
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+  });
+
   describe("Regression: Idle & Export Form Behavior", () => {
     it("19 & 20. renders export form when exportStatus is idle / undefined", () => {
       currentProjectMock = {
@@ -637,7 +662,7 @@ describe("ExportPopover - Issue #85: Persisted export failure details in retry U
       expect(screen.getByRole("button", { name: "Create Repository" })).toBeDefined();
     });
 
-    it("21. popover trigger and icon reflect failed state with red icon", () => {
+    it("21. opens from a focusable Export button that shows the failure icon", () => {
       currentProjectMock = {
         _id: PROJECT_ID,
         name: "my-test-project",
@@ -645,11 +670,15 @@ describe("ExportPopover - Issue #85: Persisted export failure details in retry U
       };
 
       render(<ExportPopover projectId={PROJECT_ID} />);
-      const exportText = screen.getByText("Export");
-      expect(exportText).toBeDefined();
-      // Icon is rendered inside trigger
-      const trigger = exportText.closest("div");
-      expect(trigger?.querySelector("svg")).toBeDefined();
+      const trigger = screen.getByRole("button", { name: "Export" });
+      expect(trigger).toBeInstanceOf(HTMLButtonElement);
+      trigger.focus();
+      expect(document.activeElement).toBe(trigger);
+      expect(trigger.querySelector("svg.text-red-500")).not.toBeNull();
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+      openPopover();
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
     });
   });
 
@@ -815,6 +844,96 @@ describe("ExportPopover - Issue #85: Persisted export failure details in retry U
       const repoInput = screen.getByLabelText("Repository Name") as HTMLInputElement;
       expect(repoInput.value).toBe("Sample-Project");
       expect(descriptionInput.value).toBe("My awesome description");
+    });
+  });
+
+  describe("Issue #263: Linked repository sync and explicit create vs sync", () => {
+    it("renders linked repository sync view when exportRepoUrl is present and triggers sync", async () => {
+      currentProjectMock = {
+        _id: PROJECT_ID,
+        name: "my-test-project",
+        exportRepoUrl: "https://github.com/octocat/my-test-project",
+        exportRepoOwner: "octocat",
+        exportRepoName: "my-test-project",
+        exportRepoBranch: "develop",
+      };
+
+      render(<ExportPopover projectId={PROJECT_ID} />);
+      openPopover();
+
+      expect(
+        screen.getByRole("heading", { name: "Sync to GitHub" })
+      ).toBeDefined();
+      expect(screen.getByText("octocat/my-test-project")).toBeDefined();
+      expect(screen.getByText("develop")).toBeDefined();
+
+      const commitInput = screen.getByLabelText("Commit Message");
+      fireEvent.change(commitInput, { target: { value: "Update README" } });
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Sync to GitHub" }));
+      });
+
+      expect(mockPost).toHaveBeenCalledWith("/api/github/export", {
+        json: {
+          mode: "sync",
+          projectId: PROJECT_ID,
+          commitMessage: "Update README",
+        },
+      });
+    });
+
+    it("allows explicitly switching from sync to create new repository and back", () => {
+      currentProjectMock = {
+        _id: PROJECT_ID,
+        name: "my-test-project",
+        exportRepoUrl: "https://github.com/octocat/my-test-project",
+        exportRepoOwner: "octocat",
+        exportRepoName: "my-test-project",
+        exportRepoBranch: "main",
+      };
+
+      render(<ExportPopover projectId={PROJECT_ID} />);
+      openPopover();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Create new repository" })
+      );
+      expect(screen.getByLabelText("Repository Name")).toBeDefined();
+      expect(
+        screen.getByRole("button", { name: "Create Repository" })
+      ).toBeDefined();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Back to linked repository" })
+      );
+      expect(
+        screen.getByRole("button", { name: "Sync to GitHub" })
+      ).toBeDefined();
+    });
+
+    it("unlinks repository when Unlink repository is clicked", async () => {
+      currentProjectMock = {
+        _id: PROJECT_ID,
+        name: "my-test-project",
+        exportRepoUrl: "https://github.com/octocat/my-test-project",
+        exportRepoOwner: "octocat",
+        exportRepoName: "my-test-project",
+        exportRepoBranch: "main",
+      };
+
+      render(<ExportPopover projectId={PROJECT_ID} />);
+      openPopover();
+
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", { name: "Unlink repository" })
+        );
+      });
+
+      expect(mockPost).toHaveBeenCalledWith("/api/github/export/reset", {
+        json: { projectId: PROJECT_ID, unlink: true },
+      });
     });
   });
 });

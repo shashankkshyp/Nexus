@@ -73,6 +73,30 @@ describe("PreviewSettingsPopover environment variable utilities", () => {
       ]);
     });
 
+    it("should reject every repeated name after the first and keep the first value", () => {
+      const input = "API_URL=one\nPORT=3000\nAPI_URL=two\nAPI_URL=three";
+      const result = validateEnvVariables(input);
+      expect(result.valid).toBe(false);
+      expect(result.errors).toEqual([
+        { lineNumber: 3, message: 'Line 3: Duplicate environment variable name "API_URL".' },
+        { lineNumber: 4, message: 'Line 4: Duplicate environment variable name "API_URL".' },
+      ]);
+      expect(result.env).toEqual({ API_URL: "one", PORT: "3000" });
+    });
+
+    it("should report the original line number of a duplicate after comments and blank lines", () => {
+      const input = "# API_URL=zero\nAPI_URL=one\n\n# comment\n  API_URL = two";
+      expect(validateEnvVariables(input).errors).toEqual([
+        { lineNumber: 5, message: 'Line 5: Duplicate environment variable name "API_URL".' },
+      ]);
+    });
+
+    it("should treat names that differ only in case as different variables", () => {
+      const result = validateEnvVariables("api_url=one\nAPI_URL=two");
+      expect(result.valid).toBe(true);
+      expect(result.env).toEqual({ api_url: "one", API_URL: "two" });
+    });
+
     it("should handle empty or undefined input safely", () => {
       expect(validateEnvVariables("")).toEqual({ valid: true, errors: [], env: {} });
       expect(validateEnvVariables(undefined)).toEqual({ valid: true, errors: [], env: {} });

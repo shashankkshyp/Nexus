@@ -89,10 +89,11 @@ Environment variables are entered in the settings popover as multiline plain tex
   export const ENV_VAR_NAME_REGEX = /^[A-Za-z_][A-Za-z0-9_]*$/;
   ```
   Variable names must start with a letter (`A-Z`, `a-z`) or underscore (`_`), followed only by alphanumeric characters and underscores. Names with hyphens (e.g. `MY-KEY`) or special characters are rejected.
-- **Duplicate Keys:** If a key appears multiple times in valid syntax, subsequent lines overwrite earlier values (`env[key] = val`).
-- **Error Formatting:** If any line lacks an `=` separator or has an invalid key, `validateEnvVariables` returns structured errors:
+- **Duplicate Keys:** Each key can be set only once. Every later line that repeats a key is an error, and the first value is kept. Keys are case-sensitive, so `api_url` and `API_URL` are different.
+- **Error Formatting:** If any line lacks an `=` separator, has an invalid key, or repeats a key, `validateEnvVariables` returns structured errors:
   - Missing separator: `Line X: Missing "=" separator.`
   - Invalid name: `Line X: Invalid environment variable name "KEY".`
+  - Duplicate name: `Line X: Duplicate environment variable name "KEY".`
   The form displays these errors beneath the input, and submission is prevented.
 
 ### Injection into WebContainer

@@ -1,0 +1,21 @@
+name: PR Update Relay
+
+on:
+  pull_request:
+    types:
+      - edited
+      - synchronize
+      - assigned
+      - unassigned
+      - labeled
+      - unlabeled
+
+permissions:
+  contents: none
+
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Record pull request event
+        run: echo "A read-only pull request update event was received."

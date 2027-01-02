@@ -127,7 +127,8 @@ describe("File and folder context menu Copy Path action", () => {
     expect(screen.getByRole("menuitem", { name: /Copy Path/i })).toBeDefined();
     expect(screen.getByRole("menuitem", { name: /Rename/i })).toBeDefined();
     expect(screen.getByText("F2")).toBeDefined();
-    expect(screen.getByRole("menuitem", { name: /Delete Permanently/i })).toBeDefined();
+    expect(screen.getByRole("menuitem", { name: "Delete Permanently" })).toBeDefined();
+    expect(screen.queryByText(/Backspace/i)).toBeNull();
   });
 
   it("exposes Copy Path, New File, New Folder, Rename, and Delete in folder context menu", () => {
@@ -148,7 +149,8 @@ describe("File and folder context menu Copy Path action", () => {
     expect(screen.getByRole("menuitem", { name: /New Folder/i })).toBeDefined();
     expect(screen.getByRole("menuitem", { name: /Rename/i })).toBeDefined();
     expect(screen.getByText("F2")).toBeDefined();
-    expect(screen.getByRole("menuitem", { name: /Delete Permanently/i })).toBeDefined();
+    expect(screen.getByRole("menuitem", { name: "Delete Permanently" })).toBeDefined();
+    expect(screen.queryByText(/Backspace/i)).toBeNull();
   });
 
   it("copies root-level file path to clipboard on success without leading or trailing slash", async () => {

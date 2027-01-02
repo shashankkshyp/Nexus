@@ -11,6 +11,7 @@ import {
 import { DEFAULT_CONVERSATION_TITLE } from "@/features/conversations/constants";
 
 import { inngest } from "@/inngest/client";
+import { enforceAiRateLimit } from "@/lib/ai-rate-limit";
 import { convex } from "@/lib/convex-client";
 
 import { api } from "../../../../../convex/_generated/api";
@@ -46,6 +47,9 @@ export async function POST(request: Request) {
   }
 
   const { prompt } = parsedBody.data;
+
+  const limited = await enforceAiRateLimit(userId, "chat");
+  if (limited) return limited;
 
   const projectName = uniqueNamesGenerator({
     dictionaries: [adjectives, animals, colors],

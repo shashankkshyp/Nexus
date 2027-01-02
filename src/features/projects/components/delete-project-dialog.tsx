@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Loader2Icon, AlertTriangleIcon } from "lucide-react";
 
 import {
@@ -30,6 +30,7 @@ export const DeleteProjectDialog = ({
   onConfirm,
   isDeleting = false,
 }: DeleteProjectDialogProps) => {
+  const confirmNameId = useId();
   const [confirmName, setConfirmName] = useState("");
 
   const isMatching = confirmName === projectName;
@@ -67,7 +68,10 @@ export const DeleteProjectDialog = ({
           </AlertDialogHeader>
 
           <Field className="space-y-2">
-            <FieldLabel className="text-xs text-muted-foreground font-normal">
+            <FieldLabel
+              htmlFor={confirmNameId}
+              className="text-xs text-muted-foreground font-normal"
+            >
               To confirm, type{" "}
               <span className="font-semibold text-foreground select-all">
                 {projectName}
@@ -75,6 +79,7 @@ export const DeleteProjectDialog = ({
               below:
             </FieldLabel>
             <Input
+              id={confirmNameId}
               value={confirmName}
               onChange={(e) => setConfirmName(e.target.value)}
               placeholder={projectName}

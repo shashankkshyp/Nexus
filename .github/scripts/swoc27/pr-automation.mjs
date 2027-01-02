@@ -88,21 +88,21 @@ async function writeMetadataState(client, prNumber, comment, state) {
 function applyManualPrChange(state, event) {
   if (!event || event.sender?.login === GITHUB_ACTIONS_BOT) return state;
 
-  const action = event.action;
-  const labels = new Set(state.labels);
-  const assignees = new Set(state.assignees.map(normalizeKey));
-  if (['labeled', 'unlabeled'].includes(action) && typeof event.label?.name === 'string') {
-    labels.delete(event.label.name);
-  }
-  if (
-    ['assigned', 'unassigned'].includes(action) &&
-    typeof event.assignee?.login === 'string'
-  ) {
-    assignees.delete(normalizeKey(event.assignee.login));
-  }
+  const currentLabels = new Set(
+    (event.pull_request?.labels || [])
+      .map(getLabelName)
+      .filter((label) => typeof label === 'string')
+      .map(normalizeKey)
+  );
+  const currentAssignees = new Set(
+    (event.pull_request?.assignees || [])
+      .map(getLogin)
+      .filter((login) => typeof login === 'string')
+      .map(normalizeKey)
+  );
   return {
-    labels: Array.from(labels),
-    assignees: state.assignees.filter((login) => assignees.has(normalizeKey(login))),
+    labels: state.labels.filter((label) => currentLabels.has(normalizeKey(label))),
+    assignees: state.assignees.filter((login) => currentAssignees.has(normalizeKey(login))),
   };
 }
 
@@ -127,22 +127,9 @@ function mergeIssueMetadata(linkedIssues) {
   return { labels, assignees };
 }
 
-async function addPullRequestLabels(client, prNumber, labelsToAdd, labelDetails) {
+async function addPullRequestLabels(client, prNumber, labelsToAdd) {
   if (labelsToAdd.length === 0) return;
-  try {
-    await client.addLabels(prNumber, labelsToAdd);
-  } catch (error) {
-    if (!(error instanceof GitHubApiError && error.status === 422)) throw error;
-
-    for (const name of labelsToAdd) {
-      const details = labelDetails.get(normalizeKey(name));
-      await client.ensureLabel(name, {
-        color: details?.color || 'ededed',
-        description: details?.description || '',
-      });
-    }
-    await client.addLabels(prNumber, labelsToAdd);
-  }
+  await client.addLabels(prNumber, labelsToAdd);
 }
 
 /**
@@ -189,7 +176,7 @@ export async function synchronizePullRequestMetadata(client, pr, linkedIssues, e
       !desiredAssigneeKeys.has(normalizeKey(login))
   );
 
-  await addPullRequestLabels(client, pr.number, labelsToAdd, desiredLabelDetails);
+  await addPullRequestLabels(client, pr.number, labelsToAdd);
   for (const label of labelsToRemove) {
     try {
       await client.removeLabel(pr.number, label);
@@ -305,8 +292,72 @@ export async function resolveLinkedIssues(client, references, preferredIssue) {
   return linkedIssues;
 }
 
+async function getPullRequestEventFromWorkflowRun(client, run) {
+  const relayActions = new Map([
+    ['PR Lifecycle Relay', 'opened'],
+    ['PR Update Relay', 'synchronize'],
+  ]);
+  const relayAction = relayActions.get(run.name);
+  const expectedPath = {
+    'PR Lifecycle Relay': '.github/workflows/pr-lifecycle-relay.yml',
+    'PR Update Relay': '.github/workflows/pr-update-relay.yml',
+  }[run.name];
+  const repositoryFullName = `${client.owner}/${client.repo}`.toLowerCase();
+  const sourcePath = run.path?.split('@')[0];
+  if (
+    !relayAction ||
+    sourcePath !== expectedPath ||
+    run.event !== 'pull_request' ||
+    run.repository?.full_name?.toLowerCase() !== repositoryFullName ||
+    !run.head_branch ||
+    !run.head_repository?.full_name
+  ) {
+    console.warn('[swoc27-pr-automation] Workflow run is not a trusted PR relay event.');
+    return null;
+  }
+
+  const associatedPullRequests = Array.isArray(run.pull_requests) ? run.pull_requests : [];
+  if (associatedPullRequests.length !== 1) {
+    console.warn(
+      `[swoc27-pr-automation] Expected exactly one PR association, found ${associatedPullRequests.length}; skipping automation.`
+    );
+    return null;
+  }
+
+  const association = associatedPullRequests[0];
+  const headRepository = run.head_repository.full_name.toLowerCase();
+  if (
+    !Number.isSafeInteger(association.number) ||
+    association.base?.repo?.full_name?.toLowerCase() !== repositoryFullName ||
+    association.head?.repo?.full_name?.toLowerCase() !== headRepository ||
+    association.head?.ref !== run.head_branch ||
+    typeof association.head?.sha !== 'string'
+  ) {
+    console.warn('[swoc27-pr-automation] Relay PR association does not match its repository and head ref.');
+    return null;
+  }
+
+  const pullRequest = await client.getPullRequest(association.number);
+  if (
+    pullRequest.state !== 'open' ||
+    pullRequest.base?.repo?.full_name?.toLowerCase() !== repositoryFullName ||
+    pullRequest.head?.repo?.full_name?.toLowerCase() !== headRepository ||
+    pullRequest.head?.ref !== run.head_branch ||
+    pullRequest.head?.sha !== association.head.sha
+  ) {
+    console.warn('[swoc27-pr-automation] Associated pull request is closed or its head changed; skipping automation.');
+    return null;
+  }
+
+  return {
+    action: relayAction,
+    sender: { login: run.actor?.login },
+    pull_request: pullRequest,
+  };
+}
+
 /**
- * Validates SWoC27 PR ownership before synchronizing all readable linked issue metadata.
+ * Validates SWoC27 PR ownership before synchronizing same-repository issue metadata.
  * The workflow runs trusted base-branch code and never checks out or executes fork code.
  * @param {GitHubClient} client
  * @param {object} event
@@ -351,10 +402,15 @@ export async function handlePullRequest(client, event) {
     );
   }
 
+  const sameRepositoryIssues = linkedIssues.filter(
+    ({ owner: issueOwner, repo: issueRepo }) =>
+      issueOwner.toLowerCase() === owner.toLowerCase() &&
+      issueRepo.toLowerCase() === repo.toLowerCase()
+  );
   const syncedMetadata = await synchronizePullRequestMetadata(
     client,
     pr,
-    linkedIssues,
+    sameRepositoryIssues,
     event
   );
   const existingPrLabels = (pr.labels || []).map(getLabelName);
@@ -409,8 +465,13 @@ async function main() {
     throw new Error('Missing required GitHub Actions environment variables.');
   }
 
-  const event = JSON.parse(fs.readFileSync(eventPath, 'utf8'));
+  const payload = JSON.parse(fs.readFileSync(eventPath, 'utf8'));
   const client = new GitHubClient({ token, owner, repo });
+  const event = payload.workflow_run
+    ? await getPullRequestEventFromWorkflowRun(client, payload.workflow_run)
+    : payload;
+  if (!event) return;
+
   const result = await handlePullRequest(client, event);
   console.log('[swoc27-pr-automation]', JSON.stringify(result));
 }

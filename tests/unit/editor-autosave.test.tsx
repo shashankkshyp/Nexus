@@ -74,6 +74,17 @@ vi.mock("@/features/projects/hooks/use-files", () => ({
   useUpdateFile: () => mockUpdateFile,
 }));
 
+vi.mock("@/features/editor/hooks/use-presence", () => ({
+  PRESENCE_HEARTBEAT_MS: 5_000,
+  useProjectPresence: () => ({
+    sessionId: "test-session",
+    projectCollaborators: [],
+    fileCollaborators: [],
+    hasOverlappingEdit: false,
+    isOffline: false,
+  }),
+}));
+
 import { EditorView } from "@/features/editor/components/editor-view";
 import { useEditorStore } from "@/features/editor/store/use-editor-store";
 import { Id } from "@/../convex/_generated/dataModel";
@@ -144,6 +155,7 @@ describe("EditorView - Independent Autosave Timers for Dirty Tabs (Issue #43)", 
     expect(mockUpdateFile).toHaveBeenCalledTimes(1);
     expect(mockUpdateFile).toHaveBeenCalledWith({
       id: fileA,
+      expectedContent: "initial A",
       content: "content A edited",
     });
 
@@ -155,6 +167,7 @@ describe("EditorView - Independent Autosave Timers for Dirty Tabs (Issue #43)", 
     expect(mockUpdateFile).toHaveBeenCalledTimes(2);
     expect(mockUpdateFile).toHaveBeenLastCalledWith({
       id: fileB,
+      expectedContent: "initial B",
       content: "content B edited",
     });
   });
@@ -202,6 +215,7 @@ describe("EditorView - Independent Autosave Timers for Dirty Tabs (Issue #43)", 
     expect(mockUpdateFile).toHaveBeenCalledTimes(1);
     expect(mockUpdateFile).toHaveBeenCalledWith({
       id: fileB,
+      expectedContent: "initial B",
       content: "B draft 1",
     });
 
@@ -213,6 +227,7 @@ describe("EditorView - Independent Autosave Timers for Dirty Tabs (Issue #43)", 
     expect(mockUpdateFile).toHaveBeenCalledTimes(2);
     expect(mockUpdateFile).toHaveBeenLastCalledWith({
       id: fileA,
+      expectedContent: "initial A",
       content: "A draft 2",
     });
   });
@@ -243,6 +258,7 @@ describe("EditorView - Independent Autosave Timers for Dirty Tabs (Issue #43)", 
     expect(mockUpdateFile).toHaveBeenCalledTimes(1);
     expect(mockUpdateFile).toHaveBeenCalledWith({
       id: fileA,
+      expectedContent: "initial A",
       content: "A - specific content",
     });
     expect(useEditorStore.getState().isFileDirty(projectId, fileA)).toBe(false);
@@ -277,6 +293,7 @@ describe("EditorView - Independent Autosave Timers for Dirty Tabs (Issue #43)", 
     expect(mockUpdateFile).toHaveBeenCalledTimes(1);
     expect(mockUpdateFile).toHaveBeenCalledWith({
       id: fileA,
+      expectedContent: "initial A",
       content: "A version 1",
     });
 
@@ -284,6 +301,10 @@ describe("EditorView - Independent Autosave Timers for Dirty Tabs (Issue #43)", 
     act(() => {
       fireEvent.change(screen.getByTestId("editor-input"), { target: { value: "A version 2" } });
     });
+
+    // A second debounce must not start another save before the first finishes.
+    act(() => { vi.advanceTimersByTime(1500); });
+    expect(mockUpdateFile).toHaveBeenCalledTimes(1);
 
     // Now resolve version 1 save
     await act(async () => {
@@ -303,6 +324,7 @@ describe("EditorView - Independent Autosave Timers for Dirty Tabs (Issue #43)", 
     expect(mockUpdateFile).toHaveBeenCalledTimes(2);
     expect(mockUpdateFile).toHaveBeenLastCalledWith({
       id: fileA,
+      expectedContent: "A version 1",
       content: "A version 2",
     });
     expect(useEditorStore.getState().isFileDirty(projectId, fileA)).toBe(false);
@@ -346,6 +368,7 @@ describe("EditorView - Independent Autosave Timers for Dirty Tabs (Issue #43)", 
     expect(mockUpdateFile).toHaveBeenCalledTimes(1);
     expect(mockUpdateFile).toHaveBeenCalledWith({
       id: fileA,
+      expectedContent: "initial A",
       content: "A manual test",
     });
 
@@ -357,6 +380,7 @@ describe("EditorView - Independent Autosave Timers for Dirty Tabs (Issue #43)", 
     expect(mockUpdateFile).toHaveBeenCalledTimes(2);
     expect(mockUpdateFile).toHaveBeenLastCalledWith({
       id: fileB,
+      expectedContent: "initial B",
       content: "B manual test",
     });
   });
@@ -571,6 +595,7 @@ describe("EditorView - Visible Save Control in Status Bar (Issue #77)", () => {
     expect(mockUpdateFile).toHaveBeenCalledTimes(1);
     expect(mockUpdateFile).toHaveBeenCalledWith({
       id: fileA,
+      expectedContent: "initial A",
       content: "manual save A",
     });
   });
@@ -613,6 +638,7 @@ describe("EditorView - Visible Save Control in Status Bar (Issue #77)", () => {
     expect(mockUpdateFile).toHaveBeenCalledTimes(1);
     expect(mockUpdateFile).toHaveBeenCalledWith({
       id: fileA,
+      expectedContent: "initial A",
       content: "shortcut equivalence",
     });
   });
@@ -1426,8 +1452,103 @@ describe("CodeMirror Extensions - Tab AI State Isolation (Issue #66)", () => {
       expect(mockUpdateFile).toHaveBeenCalledTimes(1);
       expect(mockUpdateFile).toHaveBeenCalledWith({
         id: fileA,
+        expectedContent: "initial A",
         content: "edited text",
       });
+    });
+  });
+
+  describe("Three-Way Merge for Remote Conflicts (Issue #264)", () => {
+    const projectId = "proj_1" as Id<"projects">;
+    const fileA = "file_a" as Id<"files">;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.clearAllMocks();
+      mockUpdateFile.mockResolvedValue({});
+      useEditorStore.setState({ tabs: new Map() });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const primeConflict = (base: string, local: string, remote: string) => {
+      mockFilesData.file_a = {
+        _id: "file_a",
+        name: "FileA.tsx",
+        content: base,
+        updatedAt: 100,
+      };
+      const store = useEditorStore.getState();
+      store.openFile(projectId, fileA, { pinned: true, initialContent: base, updatedAt: 100 });
+      store.setActiveTab(projectId, fileA);
+      store.updateBuffer(projectId, fileA, local);
+      store.handleRemoteUpdate(projectId, fileA, remote, 200);
+    };
+
+    it("offers an automatic merge for non-overlapping edits and saves the combined result", async () => {
+      primeConflict("line1\nline2\nline3", "LINE1\nline2\nline3", "line1\nline2\nLINE3");
+
+      render(<EditorView projectId={projectId} />);
+
+      const mergeButton = screen.getByText("Merge changes");
+      await act(async () => {
+        fireEvent.click(mergeButton);
+      });
+
+      expect(mockUpdateFile).toHaveBeenCalledTimes(1);
+      expect(mockUpdateFile).toHaveBeenCalledWith({
+        id: fileA,
+        content: "LINE1\nline2\nLINE3",
+      });
+      expect(useEditorStore.getState().getTabData(projectId, fileA)?.hasConflict).toBe(false);
+    });
+
+    it("surfaces overlapping edits with conflict markers and does not auto-save them", async () => {
+      primeConflict("one\ntwo\nthree", "one\nLOCAL\nthree", "one\nREMOTE\nthree");
+
+      render(<EditorView projectId={projectId} />);
+
+      expect(screen.getByText(/overlapping change\(s\) need manual resolution/)).toBeDefined();
+
+      const resolveButton = screen.getByText("Resolve overlapping changes");
+      act(() => {
+        fireEvent.click(resolveButton);
+      });
+
+      // No save: markers must be resolved by the user before persisting.
+      expect(mockUpdateFile).not.toHaveBeenCalled();
+      expect(useEditorStore.getState().getTabData(projectId, fileA)?.buffer).toContain(
+        "<<<<<<< Local"
+      );
+    });
+
+    it("does not autosave unresolved conflict markers but resumes autosave afterwards", async () => {
+      primeConflict("one\ntwo\nthree", "one\nLOCAL\nthree", "one\nREMOTE\nthree");
+
+      render(<EditorView projectId={projectId} />);
+
+      const input = screen.getByTestId("editor-input");
+
+      // Content still containing a conflict marker must never be autosaved.
+      act(() => {
+        fireEvent.change(input, { target: { value: "const x = 1;\n<<<<<<< Local\nLOCAL" } });
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(3000);
+      });
+      expect(mockUpdateFile).not.toHaveBeenCalled();
+
+      // Once the markers are removed, normal autosave resumes.
+      act(() => {
+        fireEvent.change(input, { target: { value: "const x = 1;" } });
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(1500);
+      });
+      expect(mockUpdateFile).toHaveBeenCalledTimes(1);
+      expect(mockUpdateFile).toHaveBeenCalledWith({ id: fileA, content: "const x = 1;" });
     });
   });
 });

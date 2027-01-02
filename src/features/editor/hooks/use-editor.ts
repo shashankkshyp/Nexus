@@ -89,6 +89,10 @@ export const useEditor = (projectId: Id<"projects">) => {
     [store, projectId]
   );
 
+  const markSavingConflict = useCallback((fileId: Id<"files">, content: string, updatedAt: number) => {
+    store.markSavingConflict(projectId, fileId, content, updatedAt);
+  }, [store, projectId]);
+
   const handleRemoteUpdate = useCallback(
     (fileId: Id<"files">, remoteContent: string, remoteUpdatedAt?: number) => {
       return store.handleRemoteUpdate(projectId, fileId, remoteContent, remoteUpdatedAt);
@@ -106,6 +110,13 @@ export const useEditor = (projectId: Id<"projects">) => {
   const resolveConflictAcceptRemote = useCallback(
     (fileId: Id<"files">) => {
       store.resolveConflictAcceptRemote(projectId, fileId);
+    },
+    [store, projectId]
+  );
+
+  const resolveConflictMerge = useCallback(
+    (fileId: Id<"files">) => {
+      return store.resolveConflictMerge(projectId, fileId);
     },
     [store, projectId]
   );
@@ -131,9 +142,11 @@ export const useEditor = (projectId: Id<"projects">) => {
     markSavingStart,
     markSavingSuccess,
     markSavingError,
+    markSavingConflict,
     handleRemoteUpdate,
     resolveConflictKeepLocal,
     resolveConflictAcceptRemote,
+    resolveConflictMerge,
     hasDirtyTabs,
   };
 };

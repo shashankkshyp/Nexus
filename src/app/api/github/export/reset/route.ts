@@ -3,12 +3,14 @@ import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 
 import { convex } from "@/lib/convex-client";
+import { inngest } from "@/inngest/client";
 
 import { api } from "../../../../../../convex/_generated/api";
 import { Id } from "../../../../../../convex/_generated/dataModel";
 
 export const requestSchema = z.object({
   projectId: z.string(),
+  unlink: z.boolean().optional(),
 });
 
 export async function POST(request: Request) {
@@ -45,7 +47,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const { projectId } = parsed.data;
+  const { projectId, unlink } = parsed.data;
 
   // Authorize: verify project exists and is owned by authenticated user
   const project = await convex.query(api.system.getProjectById, {
@@ -67,12 +69,35 @@ export async function POST(request: Request) {
     );
   }
 
-  await convex.mutation(api.system.updateExportStatus, {
+  const runIdentity = project.exportRunId
+    ? { exportRunId: project.exportRunId }
+    : {};
+
+  // Resetting frees the project for a new export, so stop the active worker first.
+  if (project.exportStatus === "exporting") {
+    await inngest.send({
+      name: "github/export.cancel",
+      data: { projectId, ...runIdentity },
+    });
+  }
+
+  const resetResult = await convex.mutation(api.system.updateExportStatus, {
     internalKey,
     projectId: projectId as Id<"projects">,
+    ...runIdentity,
     status: undefined,
-    repoUrl: undefined,
+    ...(unlink ? { unlinkRepo: true } : {}),
   });
+
+  if (resetResult.reason === "stale_run") {
+    return NextResponse.json(
+      {
+        error: "A newer export has started for this project.",
+        reason: resetResult.reason,
+      },
+      { status: 409 }
+    );
+  }
 
   return NextResponse.json({ 
     success: true, 

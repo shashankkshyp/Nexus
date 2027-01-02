@@ -30,6 +30,7 @@ let mockMessagesHandler: ((convId: string | null) => MockMessage[]) | null = nul
 let mockActiveConversationHandler: ((convId: string | null) => { _id: string; title: string }) | null = null;
 
 vi.mock("@/features/conversations/hooks/use-conversations", () => ({
+  CONVERSATIONS_PAGE_SIZE: 20,
   useConversation: (convId: string | null) => {
     if (mockActiveConversationHandler) {
       return mockActiveConversationHandler(convId);
@@ -37,16 +38,28 @@ vi.mock("@/features/conversations/hooks/use-conversations", () => ({
     return { _id: convId ?? "conv_1", title: "Active Conversation" };
   },
   useConversations: () => mockConversations,
+  useConversationsPaginated: () => ({
+    results: mockConversations,
+    status: "Exhausted" as const,
+    loadMore: vi.fn(),
+    isLoading: false,
+  }),
   useCreateConversation: () => mockCreateConversation,
   useRenameConversation: () => mockRenameConversation,
   useDeleteConversation: () => mockDeleteConversation,
   useMessages: (convId: string | null) => {
-    if (mockMessagesHandler) {
-      return mockMessagesHandler(convId);
-    }
-    return [];
+    const messages = mockMessagesHandler ? mockMessagesHandler(convId) : [];
+    return {
+      messages: Array.isArray(messages) ? messages : [],
+      status: "Exhausted" as const,
+      loadMore: vi.fn(),
+    };
   },
-  useExecutionEvents: () => [],
+  useExecutionEvents: () => ({
+    events: [],
+    status: "Exhausted" as const,
+    loadMore: vi.fn(),
+  }),
 }));
 
 // Mock toast
@@ -190,6 +203,7 @@ describe("Convex rename mutation logic (Issue #67)", () => {
           v: {
             id: (t: string) => ({ type: "id", t }),
             string: () => ({ type: "string" }),
+            optional: (val: unknown) => ({ type: "optional", val }),
           },
         };
       }

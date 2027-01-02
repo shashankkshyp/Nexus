@@ -16,7 +16,8 @@ jobs:
     name: Contributor Preflight
     runs-on: ubuntu-latest
     # Placeholder values are sufficient for compiling the app in CI; no live
-    # Clerk, Convex, OpenAI, or Firecrawl credentials are used by the checks.
+    # Clerk, Convex, or OpenAI credentials are used by the checks.
+    # FIRECRAWL_API_KEY is left out on purpose: the app has to build without it.
     env:
       NEXT_PUBLIC_APP_URL: http://localhost:3000
       NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: pk_test_ZXhhbXBsZS5jb20k
@@ -24,7 +25,6 @@ jobs:
       NEXT_PUBLIC_CONVEX_URL: https://mock.convex.cloud
       NEXUS_CONVEX_INTERNAL_KEY: ci-only-placeholder-not-a-secret
       OPENAI_API_KEY: sk-proj-ci-placeholder
-      FIRECRAWL_API_KEY: fc-ci-placeholder
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

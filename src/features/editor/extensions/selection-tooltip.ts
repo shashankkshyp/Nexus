@@ -82,6 +82,14 @@ export const appendSelectedCodeToDraft = (
   return `${draft}\n\n${formatted}`;
 };
 
+/**
+ * Label for the Quick Edit shortcut, which is bound as `Mod-k`.
+ * CodeMirror maps `Mod` to Cmd on Apple platforms and to Ctrl everywhere else.
+ */
+export const getQuickEditShortcutLabel = (
+  platform: string = navigator.platform,
+): string => (/Mac|iPhone|iPad|iPod/.test(platform) ? "Cmd+K" : "Ctrl+K");
+
 interface TooltipMetadata {
   projectId: Id<"projects">;
   fileId: Id<"files">;
@@ -167,7 +175,7 @@ const createTooltipForSelection = (
         quickEditButtonText.textContent = "Quick Edit";
 
         const quickEditButtonShortcut = document.createElement("span");
-        quickEditButtonShortcut.textContent = "ctrl+K";
+        quickEditButtonShortcut.textContent = getQuickEditShortcutLabel();
         quickEditButtonShortcut.className = "text-sm opacity-60";
 
         quickEditButton.appendChild(quickEditButtonText);

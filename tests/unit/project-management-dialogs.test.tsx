@@ -16,8 +16,16 @@ const mockUpdateProjectSettings = vi.fn();
 let currentProjects: Array<{
   _id: string;
   name: string;
-  importStatus: "completed" | "failed" | "importing" | "pending";
+  importStatus?: "completed" | "failed" | "importing";
 }> = [];
+let currentPaginationStatus:
+  | "LoadingFirstPage"
+  | "CanLoadMore"
+  | "LoadingMore"
+  | "Exhausted" = "Exhausted";
+let projectsQueryError: Error | null = null;
+const mockLoadMore = vi.fn();
+const mockUseProjectsPaginated = vi.fn();
 
 vi.mock("ky", () => ({
   default: { post: (...args: unknown[]) => mockPost(...args) },
@@ -42,13 +50,29 @@ vi.mock("next/font/google", () => ({
 
 let currentProject = { _id: "project_1", name: "Current project", updatedAt: 1 };
 vi.mock("@/features/projects/hooks/use-projects", () => ({
+  PROJECTS_PAGE_SIZE: 20,
   useProject: () => currentProject,
   useRenameProject: () => mockRenameProject,
   useProjects: () => currentProjects,
+  useProjectsPaginated: (opts: unknown) => {
+    mockUseProjectsPaginated(opts);
+    if (projectsQueryError) {
+      throw projectsQueryError;
+    }
+    return {
+      results: currentProjects,
+      status: currentPaginationStatus,
+      loadMore: mockLoadMore,
+      isLoading:
+        currentPaginationStatus === "LoadingFirstPage" ||
+        currentPaginationStatus === "LoadingMore",
+    };
+  },
   useDeleteProject: () => mockDeleteProject,
   useUpdateProjectSettings: () => mockUpdateProjectSettings,
 }));
 
+import { DeleteProjectDialog } from "@/features/projects/components/delete-project-dialog";
 import { NewProjectDialog } from "@/features/projects/components/new-project-dialog";
 import { ImportGithubDialog } from "@/features/projects/components/import-github-dialog";
 import { Navbar } from "@/features/projects/components/navbar";
@@ -337,6 +361,18 @@ describe("project rename", () => {
     fireEvent.change(input, { target: { value: "   " } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(mockRenameProject).not.toHaveBeenCalled();
+    expect(mockToast.error).toHaveBeenCalledWith("Project name cannot be empty");
+  });
+
+  it("rejects oversized names and allows correcting them", async () => {
+    const input = startRename();
+    fireEvent.change(input, { target: { value: "x".repeat(101) } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(mockRenameProject).not.toHaveBeenCalled();
+    expect(mockToast.error).toHaveBeenCalledWith("Project name must be at most 100 characters");
+    fireEvent.change(input, { target: { value: " " + "x".repeat(100) + " " } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(mockRenameProject).toHaveBeenCalledWith({ id: "project_1", name: "x".repeat(100) }));
   });
 
   it("preserves the current name and reports a failed rename", async () => {
@@ -361,11 +397,36 @@ describe("project rename", () => {
   });
 });
 
+it("labels the delete confirmation input and requires an exact project name", () => {
+  render(
+    <DeleteProjectDialog
+      open
+      onOpenChange={vi.fn()}
+      projectName="Current project"
+      onConfirm={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByRole("alertdialog", { name: "Delete project" }))
+    .toHaveAccessibleDescription(/permanently delete the project Current project/);
+  const input = screen.getByRole("textbox", {
+    name: "To confirm, type Current project below:",
+  });
+  const submit = screen.getByRole("button", { name: "Delete project" });
+  expect(submit).toBeDisabled();
+  fireEvent.change(input, { target: { value: "current project" } });
+  expect(submit).toBeDisabled();
+  fireEvent.change(input, { target: { value: "Current project" } });
+  expect(submit).toBeEnabled();
+});
+
 describe("project dialog initial focus", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     currentProject = { _id: "project_1", name: "Current project", updatedAt: 1 };
     currentProjects = [];
+    currentPaginationStatus = "Exhausted";
+    projectsQueryError = null;
   });
 
   it("focuses the project command search input", async () => {
@@ -373,6 +434,54 @@ describe("project dialog initial focus", () => {
     const search = await screen.findByRole("combobox");
     expect(search).toHaveAttribute("placeholder", "Search projects...");
     expect(search).toHaveFocus();
+  });
+
+  it("renders loading, empty, load more, and end-of-list states in ProjectsCommandDialog", async () => {
+    currentPaginationStatus = "LoadingFirstPage";
+    const { rerender } = render(
+      <ProjectsCommandDialog open onOpenChange={vi.fn()} />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("Loading projects...");
+
+    currentPaginationStatus = "Exhausted";
+    currentProjects = [];
+    rerender(<ProjectsCommandDialog open onOpenChange={vi.fn()} />);
+    expect(screen.getByText("No projects found.")).toBeInTheDocument();
+
+    currentProjects = [
+      { _id: "p1", name: "Alpha" },
+      { _id: "p2", name: "Beta", importStatus: "completed" },
+    ];
+    currentPaginationStatus = "CanLoadMore";
+    rerender(<ProjectsCommandDialog open onOpenChange={vi.fn()} />);
+    expect(screen.getByText("Alpha")).toBeInTheDocument();
+    expect(screen.getByText("Beta")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Load more projects" }));
+    expect(mockLoadMore).toHaveBeenCalledWith(20);
+
+    currentPaginationStatus = "Exhausted";
+    rerender(<ProjectsCommandDialog open onOpenChange={vi.fn()} />);
+    expect(screen.getByText("Showing all 2 projects")).toBeInTheDocument();
+  });
+
+  it("handles query errors and retries in ProjectsCommandDialog", async () => {
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    projectsQueryError = new Error("Query failed");
+
+    render(<ProjectsCommandDialog open onOpenChange={vi.fn()} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Unable to load projects.",
+    );
+
+    projectsQueryError = null;
+    currentProjects = [{ _id: "p1", name: "Recovered Project" }];
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Recovered Project")).toBeInTheDocument();
+
+    consoleErrorSpy.mockRestore();
   });
 
   it("focuses the project settings heading", async () => {

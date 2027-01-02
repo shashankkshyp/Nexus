@@ -4,7 +4,13 @@ import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { openai } from "@ai-sdk/openai";
 
-import { firecrawl } from "@/lib/firecrawl";
+import { enforceAiRateLimit } from "@/lib/ai-rate-limit";
+import { getFirecrawl } from "@/lib/firecrawl";
+
+// The editor gives up on a quick edit after 30 seconds. For a page that never
+// answers, the SDK waits this long plus 5 seconds, so 10 seconds are left for
+// the edit itself.
+const SCRAPE_TIMEOUT_MS = 15_000;
 
 export const quickEditSchema = z.object({
   editedCode: z
@@ -43,7 +49,6 @@ If the instruction is unclear or cannot be applied, return the original code unc
 export async function POST(request: Request) {
   try {
     const { userId } = await auth();
-    const { selectedCode, fullCode, instruction } = await request.json();
 
     if (!userId) {
       return NextResponse.json(
@@ -52,29 +57,45 @@ export async function POST(request: Request) {
       );
     }
 
-    if (!selectedCode) {
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
       return NextResponse.json(
-        { error: "Selected code is required" },
+        { error: "Invalid request body" },
         { status: 400 }
       );
     }
 
-    if (!instruction) {
+    const parseResult = quickEditRequestSchema.safeParse(body);
+    if (!parseResult.success) {
       return NextResponse.json(
-        { error: "Instruction is required" },
+        {
+          error:
+            parseResult.error.issues[0]?.message ?? "Invalid quick edit payload",
+        },
         { status: 400 }
       );
     }
+
+    const { selectedCode, fullCode, instruction } = parseResult.data;
+
+    const limited = await enforceAiRateLimit(userId, "quickEdit");
+    if (limited) return limited;
 
     const urls: string[] = instruction.match(URL_REGEX) || [];
+    const firecrawl = urls.length > 0 ? getFirecrawl() : null;
     let documentationContext = "";
 
-    if (urls.length > 0) {
+    if (firecrawl) {
       const scrapedResults = await Promise.all(
         urls.map(async (url) => {
           try {
+            await assertSafePublicUrl(url);
+
             const result = await firecrawl.scrape(url, {
               formats: ["markdown"],
+              timeout: SCRAPE_TIMEOUT_MS,
             });
 
             if (result.markdown) {

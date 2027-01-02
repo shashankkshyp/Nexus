@@ -4,6 +4,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { openai } from "@ai-sdk/openai";
 
+import { enforceAiRateLimit } from "@/lib/ai-rate-limit";
+
 export const suggestionRequestSchema = z.object({
   fileName: z.string().trim().min(1, "fileName is required").max(500, "fileName is too long"),
   code: z.string().max(200_000, "code payload exceeds maximum size limit"),
@@ -81,6 +83,9 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+
+    const limited = await enforceAiRateLimit(userId, "suggestion");
+    if (limited) return limited;
 
     const {
       fileName,

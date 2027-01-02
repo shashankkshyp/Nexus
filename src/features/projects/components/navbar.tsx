@@ -3,7 +3,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import { useRef, useState } from "react";
-import { CloudCheckIcon, LoaderIcon, SettingsIcon } from "lucide-react";
+import { CloudCheckIcon, HistoryIcon, LoaderIcon, SettingsIcon } from "lucide-react";
 import { UserButton } from "@clerk/nextjs";
 import { Poppins } from "next/font/google";
 import { toast } from "sonner";
@@ -24,9 +24,11 @@ import {
 } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { normalizeProjectName } from "@/lib/project-name";
 
 import { Id } from "../../../../convex/_generated/dataModel";
 import { useProject, useRenameProject } from "../hooks/use-projects";
+import { ProjectCheckpointsDialog } from "./project-checkpoints-dialog";
 import { ProjectSettingsDialog } from "./project-settings-dialog";
 
 const font = Poppins({
@@ -46,6 +48,7 @@ export const Navbar = ({
   const [isRenamePending, setIsRenamePending] = useState(false);
   const [name, setName] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [checkpointsOpen, setCheckpointsOpen] = useState(false);
   const isCommittedRef = useRef(false);
 
   const handleStartRename = () => {
@@ -60,8 +63,19 @@ export const Navbar = ({
     isCommittedRef.current = true;
 
     if (!project) return;
-    const trimmedName = name.trim();
-    if (!trimmedName || trimmedName === project.name) {
+    let trimmedName: string;
+    try {
+      trimmedName = normalizeProjectName(name);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Invalid project name");
+      if (!name.trim()) {
+        setIsRenaming(false);
+      } else {
+        isCommittedRef.current = false;
+      }
+      return;
+    }
+    if (trimmedName === project.name) {
       setIsRenaming(false);
       return;
     }
@@ -212,6 +226,16 @@ export const Navbar = ({
           variant="ghost"
           size="icon-sm"
           className="size-7 text-muted-foreground hover:text-foreground"
+          title="Project checkpoints"
+          aria-label="Project checkpoints"
+          onClick={() => setCheckpointsOpen(true)}
+        >
+          <HistoryIcon className="size-4" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="size-7 text-muted-foreground hover:text-foreground"
           title="Project settings"
           aria-label="Project settings"
           onClick={() => setSettingsOpen(true)}
@@ -220,6 +244,11 @@ export const Navbar = ({
         </Button>
         <UserButton />
       </div>
+      <ProjectCheckpointsDialog
+        projectId={projectId}
+        open={checkpointsOpen}
+        onOpenChange={setCheckpointsOpen}
+      />
       <ProjectSettingsDialog
         projectId={projectId}
         open={settingsOpen}

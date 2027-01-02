@@ -38,6 +38,7 @@ export const validateEnvVariables = (text?: string): EnvVariableValidationResult
 
   const errors: EnvVariableValidationError[] = [];
   const env: Record<string, string> = {};
+  const seenKeys = new Set<string>();
   const lines = text.split("\n");
 
   for (let idx = 0; idx < lines.length; idx++) {
@@ -69,6 +70,15 @@ export const validateEnvVariables = (text?: string): EnvVariableValidationResult
       continue;
     }
 
+    if (seenKeys.has(key)) {
+      errors.push({
+        lineNumber: originalLineNumber,
+        message: `Line ${originalLineNumber}: Duplicate environment variable name "${key}".`,
+      });
+      continue;
+    }
+
+    seenKeys.add(key);
     env[key] = val;
   }
 

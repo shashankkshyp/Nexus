@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { createTool } from "@inngest/agent-kit";
-import { firecrawl } from "@/lib/firecrawl";
+import { getFirecrawl } from "@/lib/firecrawl";
 
 const paramsSchema = z.object({
   urls: z
@@ -26,9 +26,27 @@ export const createScrapeUrlsTool = () => {
 
       try {
         return await toolStep?.run("scrape-urls", async () => {
+          const firecrawl = getFirecrawl();
+
+          if (!firecrawl) {
+            return "URL scraping is not configured on this server, so no URL was read. Do not call scrapeUrls again. Continue without the page content and say in the final response that the URLs could not be read.";
+          }
+
           const results: { url: string; content: string }[] = [];
 
           for (const url of urls) {
+            try {
+              await assertSafePublicUrl(url);
+            } catch (error) {
+              const reason =
+                error instanceof Error ? error.message : "URL is not allowed";
+              results.push({
+                url,
+                content: `Blocked URL (${reason}): ${url}`,
+              });
+              continue;
+            }
+
             try {
               const result = await firecrawl.scrape(url, {
                 formats: ["markdown"],

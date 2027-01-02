@@ -69,10 +69,20 @@ export const ExportPopover = ({ projectId }: ExportPopoverProps) => {
   const [open, setOpen] = React.useState(false);
   const [cancelConfirmationOpen, setCancelConfirmationOpen] = React.useState(false);
   const [isCancelling, setIsCancelling] = React.useState(false);
+  const [showCreateForm, setShowCreateForm] = React.useState(false);
+  const [commitMessage, setCommitMessage] = React.useState("");
+  const [isSyncing, setIsSyncing] = React.useState(false);
   const { openUserProfile } = useClerk();
 
   const exportStatus = project?.exportStatus;
+  const exportMode = project?.exportMode;
   const exportRepoUrl = project?.exportRepoUrl;
+  const exportRepoOwner = project?.exportRepoOwner;
+  const exportRepoName = project?.exportRepoName;
+  const exportRepoBranch = project?.exportRepoBranch;
+  const hasLinkedRepo = Boolean(
+    exportRepoUrl || (exportRepoOwner && exportRepoName)
+  );
 
   const isRepoNameManuallyEditedRef = React.useRef(false);
   const previousSyncedDefaultRef = React.useRef<string | null>(null);
@@ -91,6 +101,7 @@ export const ExportPopover = ({ projectId }: ExportPopoverProps) => {
         await ky
           .post("/api/github/export", {
             json: {
+              mode: "create",
               projectId,
               repoName: value.repoName,
               visibility: value.visibility,
@@ -98,6 +109,7 @@ export const ExportPopover = ({ projectId }: ExportPopoverProps) => {
             },
           })
 
+        setShowCreateForm(false);
         toast.success("Export started...");
       } catch (error) {
         if (error instanceof HTTPError) {
@@ -110,6 +122,10 @@ export const ExportPopover = ({ projectId }: ExportPopoverProps) => {
               },
             });
             setOpen(false);
+            return;
+          }
+          if (error.response.status === 409 && body?.error) {
+            toast.error(body.error);
             return;
           }
         }
@@ -161,6 +177,56 @@ export const ExportPopover = ({ projectId }: ExportPopoverProps) => {
     }
   };
 
+  const handleSyncRepo = async () => {
+    if (isSyncing) return;
+
+    setIsSyncing(true);
+    try {
+      await ky.post("/api/github/export", {
+        json: {
+          mode: "sync",
+          projectId,
+          ...(commitMessage.trim() ? { commitMessage: commitMessage.trim() } : {}),
+        },
+      });
+      setCommitMessage("");
+      toast.success("Sync started...");
+    } catch (error) {
+      if (error instanceof HTTPError) {
+        const body = await error.response.json<{ error: string }>();
+        if (body?.error?.includes("GitHub not connected")) {
+          toast.error("GitHub account not connected", {
+            action: {
+              label: "Connect",
+              onClick: () => openUserProfile(),
+            },
+          });
+          setOpen(false);
+          return;
+        }
+        if (body?.error) {
+          toast.error(body.error);
+          return;
+        }
+      }
+      toast.error("Unable to sync repository");
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleUnlinkRepo = async () => {
+    try {
+      await ky.post("/api/github/export/reset", {
+        json: { projectId, unlink: true },
+      });
+      setShowCreateForm(false);
+      toast.success("Repository unlinked");
+    } catch {
+      toast.error("Unable to unlink repository");
+    }
+  };
+
   const renderContent = () => {
     if (exportStatus === "exporting") {
       const progress = project?.exportProgress;
@@ -181,7 +247,9 @@ export const ExportPopover = ({ projectId }: ExportPopoverProps) => {
         <div className="flex flex-col items-center gap-3 w-full">
           <LoaderIcon className="size-6 animate-spin text-muted-foreground" />
           <div className="flex flex-col items-center gap-1 w-full text-center">
-            <p className="text-sm font-medium">Exporting to GitHub...</p>
+            <p className="text-sm font-medium">
+              {exportMode === "sync" ? "Syncing to GitHub..." : "Exporting to GitHub..."}
+            </p>
             <p className="text-xs text-muted-foreground">{batchLabel}</p>
             {total !== undefined && total > 0 && processed !== undefined && percent !== undefined ? (
               <p className="text-xs text-muted-foreground">
@@ -209,10 +277,19 @@ export const ExportPopover = ({ projectId }: ExportPopoverProps) => {
       return (
         <div className="flex flex-col items-center gap-3">
           <CheckCircle2Icon className="size-6 text-emerald-500" />
-          <p className="text-sm font-medium">Repository created</p>
-          <p className="text-xs text-muted-foreground text-center">
-            Your project has been exported to GitHub.
+          <p className="text-sm font-medium">
+            {exportMode === "sync" ? "Repository synced" : "Repository created"}
           </p>
+          <p className="text-xs text-muted-foreground text-center">
+            {exportMode === "sync"
+              ? "Your changes have been synced to GitHub."
+              : "Your project has been exported to GitHub."}
+          </p>
+          {exportRepoBranch && (
+            <p className="text-xs text-muted-foreground">
+              Branch: <span className="font-mono">{exportRepoBranch}</span>
+            </p>
+          )}
           <div className="flex flex-col w-full gap-2">
             {exportRepoUrl && (
               <Button size="sm" className="w-full" asChild>
@@ -245,7 +322,9 @@ export const ExportPopover = ({ projectId }: ExportPopoverProps) => {
       return (
         <div className="flex flex-col items-center gap-3 w-full">
           <XCircleIcon className="size-6 text-rose-500" />
-          <p className="text-sm font-medium">Unable to export</p>
+          <p className="text-sm font-medium">
+            {exportMode === "sync" ? "Unable to sync" : "Unable to export"}
+          </p>
           <p className="text-xs text-muted-foreground text-center break-words whitespace-pre-wrap max-h-40 overflow-y-auto w-full">
             {errorMessage}
           </p>
@@ -277,6 +356,88 @@ export const ExportPopover = ({ projectId }: ExportPopoverProps) => {
           >
             Start a new export
           </Button>
+        </div>
+      );
+    }
+
+    if (hasLinkedRepo && !showCreateForm) {
+      const repoLabel =
+        exportRepoOwner && exportRepoName
+          ? `${exportRepoOwner}/${exportRepoName}`
+          : exportRepoUrl ?? "Linked repository";
+
+      return (
+        <div className="space-y-4">
+          <div className="space-y-1">
+            <h4 className="font-medium text-sm">Sync to GitHub</h4>
+            <p className="text-xs text-muted-foreground">
+              Push your latest workspace changes to the linked repository.
+            </p>
+          </div>
+
+          <div className="rounded-md border p-2.5 text-xs space-y-1 bg-muted/30">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium truncate">{repoLabel}</span>
+              {exportRepoUrl && (
+                <Link
+                  href={exportRepoUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-muted-foreground hover:text-foreground shrink-0"
+                  aria-label="Open linked repository on GitHub"
+                >
+                  <ExternalLinkIcon className="size-3.5" />
+                </Link>
+              )}
+            </div>
+            <p className="text-muted-foreground">
+              Branch:{" "}
+              <span className="font-mono">
+                {exportRepoBranch || "default branch"}
+              </span>
+            </p>
+          </div>
+
+          <Field>
+            <FieldLabel htmlFor="syncCommitMessage">Commit Message</FieldLabel>
+            <Input
+              id="syncCommitMessage"
+              value={commitMessage}
+              onChange={(e) => setCommitMessage(e.target.value)}
+              placeholder="Sync changes from Nexus"
+              maxLength={200}
+            />
+          </Field>
+
+          <div className="flex flex-col gap-2">
+            <Button
+              type="button"
+              size="sm"
+              className="w-full"
+              onClick={handleSyncRepo}
+              disabled={isSyncing}
+            >
+              {isSyncing ? "Syncing..." : "Sync to GitHub"}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="w-full"
+              onClick={() => setShowCreateForm(true)}
+            >
+              Create new repository
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="w-full text-muted-foreground"
+              onClick={handleUnlinkRepo}
+            >
+              Unlink repository
+            </Button>
+          </div>
         </div>
       );
     }
@@ -380,14 +541,27 @@ export const ExportPopover = ({ projectId }: ExportPopoverProps) => {
             selector={(state) => [state.canSubmit, state.isSubmitting]}
           >
             {([canSubmit, isSubmitting]) => (
-              <Button
-                type="submit"
-                size="sm"
-                className="w-full"
-                disabled={!canSubmit || isSubmitting}
-              >
-                {isSubmitting ? "Creating..." : "Create Repository"}
-              </Button>
+              <div className="flex flex-col gap-2">
+                <Button
+                  type="submit"
+                  size="sm"
+                  className="w-full"
+                  disabled={!canSubmit || isSubmitting}
+                >
+                  {isSubmitting ? "Creating..." : "Create Repository"}
+                </Button>
+                {hasLinkedRepo && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="w-full"
+                    onClick={() => setShowCreateForm(false)}
+                  >
+                    Back to linked repository
+                  </Button>
+                )}
+              </div>
             )}
           </form.Subscribe>
         </div>
@@ -414,14 +588,18 @@ export const ExportPopover = ({ projectId }: ExportPopoverProps) => {
   return (
     <>
       <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <div className="flex items-center gap-1.5 h-full px-3 cursor-pointer text-muted-foreground border-l hover:bg-accent/30">
-          {getStatusIcon()}
-          <span className="text-sm">Export</span>
-        </div>
-      </PopoverTrigger>
-      <PopoverContent className="w-80" align="start">
-        {renderContent()}
+        <PopoverTrigger asChild>
+          <Button
+            type="button"
+            variant="highlight"
+            className="h-full cursor-pointer gap-1.5 rounded-none border-l px-3 py-0 font-normal text-muted-foreground hover:bg-accent/30 focus-visible:ring-ring focus-visible:ring-inset"
+          >
+            {getStatusIcon()}
+            <span>Export</span>
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent className="w-80" align="start">
+          {renderContent()}
         </PopoverContent>
       </Popover>
       <AlertDialog open={cancelConfirmationOpen} onOpenChange={(nextOpen) => {

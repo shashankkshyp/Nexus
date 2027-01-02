@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   getLanguageExtension,
   getLanguageName,
+  hasLanguageGrammar,
 } from "@/features/editor/extensions/language-extension";
 
 describe("getLanguageExtension", () => {
@@ -48,6 +49,20 @@ describe("getLanguageExtension", () => {
     expect(pyExt).toBeDefined();
   });
 
+  it("should return an extension for YAML files", () => {
+    const yamlExt = getLanguageExtension("config.yaml");
+    const ymlExt = getLanguageExtension("workflow.yml");
+    expect(yamlExt).toBeDefined();
+    expect(yamlExt).not.toEqual([]);
+    expect(ymlExt).toBeDefined();
+    expect(ymlExt).not.toEqual([]);
+  });
+
+  it("should handle mixed-case YAML extensions case-insensitively", () => {
+    expect(getLanguageExtension("config.YAML")).not.toEqual([]);
+    expect(getLanguageExtension("workflow.YmL")).not.toEqual([]);
+  });
+
   it("should handle uppercase extensions case-insensitively", () => {
     const ext = getLanguageExtension("index.TS");
     expect(ext).toBeDefined();
@@ -73,6 +88,8 @@ describe("getLanguageName", () => {
     ["README.md", "Markdown"],
     ["docs.mdx", "Markdown"],
     ["script.py", "Python"],
+    ["config.yaml", "YAML"],
+    ["workflow.yml", "YAML"],
   ])("resolves %s to %s", (filename, expected) => {
     expect(getLanguageName(filename)).toBe(expected);
   });
@@ -80,5 +97,19 @@ describe("getLanguageName", () => {
   it("uses Plain Text for unknown extensions and extensionless files", () => {
     expect(getLanguageName("notes.unknown")).toBe("Plain Text");
     expect(getLanguageName("Dockerfile")).toBe("Plain Text");
+  });
+});
+
+describe("hasLanguageGrammar", () => {
+  it.each(["config.yaml", "workflow.yml", "config.YAML", "workflow.YmL"])(
+    "recognizes %s",
+    (filename) => {
+      expect(hasLanguageGrammar(filename)).toBe(true);
+    },
+  );
+
+  it("returns false for unsupported extensions", () => {
+    expect(hasLanguageGrammar("archive.tar.gz")).toBe(false);
+    expect(hasLanguageGrammar("Dockerfile")).toBe(false);
   });
 });

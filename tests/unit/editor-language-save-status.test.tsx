@@ -71,6 +71,17 @@ vi.mock("@/features/projects/hooks/use-files", () => ({
   useUpdateFile: () => mockUpdateFile,
 }));
 
+vi.mock("@/features/editor/hooks/use-presence", () => ({
+  PRESENCE_HEARTBEAT_MS: 5_000,
+  useProjectPresence: () => ({
+    sessionId: "test-session",
+    projectCollaborators: [],
+    fileCollaborators: [],
+    hasOverlappingEdit: false,
+    isOffline: false,
+  }),
+}));
+
 import { EditorView } from "@/features/editor/components/editor-view";
 import { useEditorStore } from "@/features/editor/store/use-editor-store";
 import type { Id } from "@/../convex/_generated/dataModel";
@@ -108,8 +119,8 @@ describe("EditorView language and save status (issue #163)", () => {
   it("shows the resolved language and Saved state for the active file", () => {
     render(<EditorView projectId={projectId} />);
 
-    expect(screen.getByRole("status").textContent).toContain("TypeScript");
-    expect(screen.getByRole("status").textContent).toContain("Saved");
+    expect(screen.getByTestId("editor-language-save-status").textContent).toContain("TypeScript");
+    expect(screen.getByTestId("editor-language-save-status").textContent).toContain("Saved");
   });
 
   it("shows live word and Unicode-aware character counts for the active buffer", () => {
@@ -155,22 +166,22 @@ describe("EditorView language and save status (issue #163)", () => {
 
     render(<EditorView projectId={projectId} />);
 
-    expect(screen.getByRole("status").textContent).toContain("Plain Text");
-    expect(screen.getByRole("status").textContent).toContain("Saved");
+    expect(screen.getByTestId("editor-language-save-status").textContent).toContain("Plain Text");
+    expect(screen.getByTestId("editor-language-save-status").textContent).toContain("Saved");
   });
 
   it("updates the language and status when switching tabs", () => {
     const { rerender } = render(<EditorView projectId={projectId} />);
 
-    expect(screen.getByRole("status").textContent).toContain("TypeScript");
+    expect(screen.getByTestId("editor-language-save-status").textContent).toContain("TypeScript");
 
     act(() => {
       useEditorStore.getState().setActiveTab(projectId, markdownFile);
     });
     rerender(<EditorView projectId={projectId} />);
 
-    expect(screen.getByRole("status").textContent).toContain("Markdown");
-    expect(screen.getByRole("status").textContent).toContain("Saved");
+    expect(screen.getByTestId("editor-language-save-status").textContent).toContain("Markdown");
+    expect(screen.getByTestId("editor-language-save-status").textContent).toContain("Saved");
   });
 
   it("transitions from Unsaved to Saved after a successful save", async () => {
@@ -180,14 +191,14 @@ describe("EditorView language and save status (issue #163)", () => {
       target: { value: "const value = 2;" },
     });
 
-    expect(screen.getByRole("status").textContent).toContain("Unsaved");
+    expect(screen.getByTestId("editor-language-save-status").textContent).toContain("Unsaved");
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Save from editor" }));
     });
 
     await waitFor(() => {
-      expect(screen.getByRole("status").textContent).toContain("Saved");
+      expect(screen.getByTestId("editor-language-save-status").textContent).toContain("Saved");
     });
   });
 
@@ -207,6 +218,6 @@ describe("EditorView language and save status (issue #163)", () => {
       );
     });
 
-    expect(screen.getByRole("status").textContent).toContain("Conflict");
+    expect(screen.getByTestId("editor-language-save-status").textContent).toContain("Conflict");
   });
 });
