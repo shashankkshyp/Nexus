@@ -96,6 +96,13 @@ interface PastConversationsDialogProps {
   onDeleted?: (deletedConversationId: Id<"conversations">) => void;
 }
 
+// The command menu takes Enter for the highlighted row, so pressing a row's
+// action button would open that row instead. Keep Enter and Space for the
+// button and let the arrow keys and Escape reach the menu.
+const keepRowActionKeys = (e: React.KeyboardEvent) => {
+  if (e.key === "Enter" || e.key === " ") e.stopPropagation();
+};
+
 const PastConversationsContent = ({
   projectId,
   open,
@@ -238,22 +245,26 @@ const PastConversationsContent = ({
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   <Button
+                    type="button"
                     variant="ghost"
                     size="icon-xs"
                     aria-label={`Rename ${conversation.title}`}
                     title="Rename conversation"
-                    className="size-6 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-foreground hover:bg-muted transition-opacity"
+                    className="size-6 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 group-data-[selected=true]:opacity-100 hover:text-foreground hover:bg-muted transition-opacity"
                     onClick={(e) => onStartRename(e, conversation)}
+                    onKeyDown={keepRowActionKeys}
                   >
                     <PencilIcon className="size-3.5" />
                   </Button>
                   <Button
+                    type="button"
                     variant="ghost"
                     size="icon-xs"
                     aria-label={`Delete ${conversation.title}`}
                     title="Delete conversation"
-                    className="size-6 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-destructive hover:bg-destructive/10 transition-opacity"
+                    className="size-6 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 group-data-[selected=true]:opacity-100 hover:text-destructive hover:bg-destructive/10 transition-opacity"
                     onClick={(e) => onOpenDelete(e, conversation)}
+                    onKeyDown={keepRowActionKeys}
                   >
                     <Trash2Icon className="size-3.5" />
                   </Button>

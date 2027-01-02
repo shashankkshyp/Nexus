@@ -89,6 +89,13 @@ const getProjectIcon = (project: Doc<"projects">) => {
   return <GlobeIcon className="size-4 text-muted-foreground" />;
 };
 
+// The command menu takes Enter for the highlighted row, so pressing a row's
+// action button would open that row instead. Keep Enter and Space for the
+// button and let the arrow keys and Escape reach the menu.
+const keepRowActionKeys = (e: React.KeyboardEvent) => {
+  if (e.key === "Enter" || e.key === " ") e.stopPropagation();
+};
+
 const ProjectsCommandContent = ({
   open,
   search,
@@ -141,14 +148,17 @@ const ProjectsCommandContent = ({
             <span className="truncate">{project.name}</span>
           </div>
           <Button
+            type="button"
             variant="ghost"
             size="icon-xs"
-            className="size-6 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-destructive hover:bg-destructive/10 transition-opacity"
+            className="size-6 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 group-data-[selected=true]:opacity-100 hover:text-destructive hover:bg-destructive/10 transition-opacity"
+            aria-label={`Delete ${project.name}`}
             title="Delete project"
             onClick={(e) => {
               e.stopPropagation();
               onDeleteRequest(project);
             }}
+            onKeyDown={keepRowActionKeys}
           >
             <Trash2Icon className="size-3.5" />
           </Button>
