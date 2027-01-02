@@ -141,10 +141,12 @@ const ProjectsCommandContent = ({
             <span className="truncate">{project.name}</span>
           </div>
           <Button
+            type="button"
             variant="ghost"
             size="icon-xs"
-            className="size-6 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-destructive hover:bg-destructive/10 transition-opacity"
+            className="size-6 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 group-data-[selected=true]:opacity-100 focus-visible:opacity-100 hover:text-destructive hover:bg-destructive/10 focus-visible:text-destructive focus-visible:bg-destructive/10 focus-visible:ring-2 focus-visible:ring-ring transition-opacity"
             title="Delete project"
+            aria-label={`Delete ${project.name}`}
             onClick={(e) => {
               e.stopPropagation();
               onDeleteRequest(project);
