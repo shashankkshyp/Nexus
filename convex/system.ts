@@ -1422,6 +1422,12 @@ export const createProject = mutation({
     internalKey: v.string(),
     name: v.string(),
     ownerId: v.string(),
+    importSource: v.optional(
+      v.object({
+        owner: v.string(),
+        repo: v.string(),
+      }),
+    ),
   },
   handler: async (ctx, args) => {
     validateInternalKey(args.internalKey);
@@ -1431,9 +1437,61 @@ export const createProject = mutation({
       ownerId: args.ownerId,
       updatedAt: Date.now(),
       importStatus: "importing",
+      ...(args.importSource ? { importSource: args.importSource } : {}),
     });
 
     return projectId;
+  },
+});
+
+export const resetImportForRetry = mutation({
+  args: {
+    internalKey: v.string(),
+    projectId: v.id("projects"),
+    userId: v.string(),
+  },
+  handler: async (ctx, args) => {
+    validateInternalKey(args.internalKey);
+
+    const project = await ctx.db.get("projects", args.projectId);
+    if (!project) {
+      throw new Error("Project not found");
+    }
+
+    if (project.ownerId !== args.userId) {
+      throw new Error("Unauthorized");
+    }
+
+    if (project.importStatus !== "failed") {
+      throw new Error("Only failed imports can be retried");
+    }
+
+    if (!project.importSource?.owner || !project.importSource?.repo) {
+      throw new Error("Import source metadata is missing");
+    }
+
+    const now = Date.now();
+    await ctx.db.patch("projects", args.projectId, {
+      importStatus: "importing",
+      importProgress: {
+        status: "pending",
+        totalFiles: 0,
+        processedFiles: 0,
+        successfulFiles: 0,
+        failedFiles: 0,
+        skippedFiles: 0,
+        currentBatch: 0,
+        totalBatches: 0,
+        errorMessage: undefined,
+        updatedAt: now,
+      },
+      updatedAt: now,
+    });
+
+    return {
+      owner: project.importSource.owner,
+      repo: project.importSource.repo,
+    };
   },
 });
 
