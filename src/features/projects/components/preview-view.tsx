@@ -61,6 +61,7 @@ export const PreviewView = ({
     syncError,
     resync,
     terminalOutput,
+    terminalOutputOffset,
     sendTerminalInput,
     resizeTerminal,
     interruptForegroundProcess,
@@ -332,6 +333,7 @@ export const PreviewView = ({
                 <PreviewTerminal
                   projectId={projectId}
                   output={terminalOutput}
+                  outputOffset={terminalOutputOffset}
                   onData={sendTerminalInput}
                   onResize={resizeTerminal}
                   onClearRef={clearTerminalRef}

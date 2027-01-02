@@ -738,3 +738,10 @@ describe("Issue #47 — Accessible Clear-Terminal Control", () => {
     });
   });
 });
+
+
+it("writes only new output when the retained window moves", () => {
+  const { rerender } = render(<PreviewTerminal projectId="p" output="abc" outputOffset={0} />);
+  rerender(<PreviewTerminal projectId="p" output="bcd" outputOffset={1} />);
+  expect(mockWriteFn).toHaveBeenLastCalledWith("d");
+});
