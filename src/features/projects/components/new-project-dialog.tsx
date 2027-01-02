@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import ky from "ky";
+import ky, { HTTPError } from "ky";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
 
@@ -26,6 +26,48 @@ import {
 } from "@/components/ai-elements/prompt-input";
 
 import { Id } from "../../../../convex/_generated/dataModel";
+
+const DEFAULT_CREATE_ERROR = "Unable to create project";
+
+const VALIDATION_ERROR_MESSAGES = new Map<string, string>([
+  ["Invalid request body", "Please enter a valid project prompt and try again."],
+  ["Prompt cannot be empty", "Prompt cannot be empty."],
+]);
+
+async function getProjectCreationErrorMessage(error: unknown): Promise<string> {
+  const rateLimitMessage = aiLimitMessage(error);
+  if (rateLimitMessage) return rateLimitMessage;
+
+  if (!(error instanceof HTTPError)) {
+    return DEFAULT_CREATE_ERROR;
+  }
+
+  if (error.response.status === 401) {
+    return "Please sign in to create a project.";
+  }
+
+  if (error.response.status === 500) {
+    return "Project creation is temporarily unavailable. Please try again later.";
+  }
+
+  if (error.response.status === 400) {
+    try {
+      const body: unknown = await error.response.json();
+      if (
+        typeof body === "object" &&
+        body !== null &&
+        "error" in body &&
+        typeof body.error === "string"
+      ) {
+        return VALIDATION_ERROR_MESSAGES.get(body.error.trim()) ?? DEFAULT_CREATE_ERROR;
+      }
+    } catch {
+      return DEFAULT_CREATE_ERROR;
+    }
+  }
+
+  return DEFAULT_CREATE_ERROR;
+}
 
 interface NewProjectDialogProps {
   open: boolean;
@@ -65,7 +107,7 @@ export const NewProjectDialog = ({
       setInput("");
       router.push(`/projects/${projectId}`);
     } catch (error) {
-      toast.error(aiLimitMessage(error) ?? "Unable to create project");
+      toast.error(await getProjectCreationErrorMessage(error));
     } finally {
       setIsSubmitting(false);
     }

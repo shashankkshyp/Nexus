@@ -126,6 +126,71 @@ describe("project creation", () => {
     fireEvent.submit(input.closest("form")!);
     await waitFor(() => expect(mockToast.error).toHaveBeenCalledWith("Unable to create project"));
   });
+
+  it.each([
+    {
+      label: "400 invalid request body",
+      response: () => Response.json({ error: "Invalid request body" }, { status: 400 }),
+      expected: "Please enter a valid project prompt and try again.",
+    },
+    {
+      label: "400 empty prompt message",
+      response: () => Response.json({ error: "Prompt cannot be empty" }, { status: 400 }),
+      expected: "Prompt cannot be empty.",
+    },
+    {
+      label: "400 unrecognized error text falls back safely",
+      response: () => Response.json({ error: "ZodError at route.ts:40" }, { status: 400 }),
+      expected: "Unable to create project",
+    },
+    {
+      label: "400 malformed non-JSON body falls back safely",
+      response: () => new Response("not-json", { status: 400 }),
+      expected: "Unable to create project",
+    },
+    {
+      label: "401 unauthorized",
+      response: () => Response.json({ error: "Unauthorized" }, { status: 401 }),
+      expected: "Please sign in to create a project.",
+    },
+    {
+      label: "429 rate limit preserves Retry-After guidance",
+      response: () => new Response(null, { status: 429, headers: { "Retry-After": "30" } }),
+      expected: "AI usage limit reached. Try again in 30 seconds.",
+    },
+    {
+      label: "500 missing internal key hides configuration detail",
+      response: () => Response.json({ error: "Internal key not configured" }, { status: 500 }),
+      expected: "Project creation is temporarily unavailable. Please try again later.",
+    },
+    {
+      label: "500 server/Inngest failure hides stack traces",
+      response: () => Response.json({ error: "Error: inngest.send failed at route.ts:90" }, { status: 500 }),
+      expected: "Project creation is temporarily unavailable. Please try again later.",
+    },
+    {
+      label: "unknown HTTP status uses generic fallback",
+      response: () => Response.json({ error: "Upstream gateway details" }, { status: 502 }),
+      expected: "Unable to create project",
+    },
+  ])("maps HTTP failure safely: $label", async ({ response, expected }) => {
+    const httpError = new HTTPError(
+      response(),
+      new Request("https://nexus.local/api/projects/create-with-prompt"),
+      {} as ConstructorParameters<typeof HTTPError>[2],
+    );
+    mockPost.mockReturnValueOnce({ json: vi.fn().mockRejectedValueOnce(httpError) });
+    const onOpenChange = vi.fn();
+
+    render(<NewProjectDialog open onOpenChange={onOpenChange} />);
+    const input = screen.getByPlaceholderText("Ask Nexus to build...");
+    fireEvent.change(input, { target: { value: "Build it" } });
+    fireEvent.submit(input.closest("form")!);
+
+    await waitFor(() => expect(mockToast.error).toHaveBeenCalledWith(expected));
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
 });
 
 describe("GitHub import dialog", () => {
