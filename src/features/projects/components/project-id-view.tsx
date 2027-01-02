@@ -435,6 +435,7 @@ export const ProjectIdView = ({
           <div className="flex items-center gap-1">
             <button
               type="button"
+              aria-pressed={activeSearchMode === "path"}
               onClick={() => {
                 startTransition(() => {
                   setSearchMode("path");
@@ -458,6 +459,7 @@ export const ProjectIdView = ({
             </button>
             <button
               type="button"
+              aria-pressed={activeSearchMode === "content"}
               onClick={() => {
                 startTransition(() => {
                   setSearchMode("content");

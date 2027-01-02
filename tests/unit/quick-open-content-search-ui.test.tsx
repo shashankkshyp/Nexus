@@ -311,4 +311,72 @@ describe("Quick Open content search UI & integration (Issue #126)", () => {
     });
     expect(screen.getByPlaceholderText("Search files by name or path...")).toBeInTheDocument();
   });
+
+  it("exposes active search mode state via aria-pressed and native toggle buttons", () => {
+    render(<ProjectIdView projectId={projectId} />);
+    openQuickOpen();
+
+    const filesButton = screen.getByRole("button", { name: "Files" });
+    const contentButton = screen.getByRole("button", { name: "Content" });
+
+    // Native <button type="button"> elements support Tab focus and Enter/Space activation
+    expect(filesButton).toHaveAttribute("type", "button");
+    expect(contentButton).toHaveAttribute("type", "button");
+    expect(filesButton).toHaveAttribute("aria-pressed", "true");
+    expect(contentButton).toHaveAttribute("aria-pressed", "false");
+
+    contentButton.focus();
+    expect(contentButton).toHaveFocus();
+    act(() => {
+      fireEvent.click(contentButton);
+    });
+
+    expect(filesButton).toHaveAttribute("aria-pressed", "false");
+    expect(contentButton).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByPlaceholderText("Search file contents...")).toBeInTheDocument();
+
+    filesButton.focus();
+    expect(filesButton).toHaveFocus();
+    act(() => {
+      fireEvent.click(filesButton);
+    });
+
+    expect(filesButton).toHaveAttribute("aria-pressed", "true");
+    expect(contentButton).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByPlaceholderText("Search files by name or path...")).toBeInTheDocument();
+  });
+
+  it("keeps aria-pressed in sync with prefix-triggered content search", () => {
+    render(<ProjectIdView projectId={projectId} />);
+    openQuickOpen();
+
+    const filesButton = screen.getByRole("button", { name: "Files" });
+    const contentButton = screen.getByRole("button", { name: "Content" });
+    const input = screen.getByPlaceholderText("Search files by name or path...");
+
+    act(() => {
+      fireEvent.change(input, { target: { value: "@calculateSum" } });
+    });
+
+    expect(filesButton).toHaveAttribute("aria-pressed", "false");
+    expect(contentButton).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getAllByText("math.ts").length).toBeGreaterThanOrEqual(1);
+
+    act(() => {
+      fireEvent.click(filesButton);
+    });
+
+    expect(filesButton).toHaveAttribute("aria-pressed", "true");
+    expect(contentButton).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByPlaceholderText("Search files by name or path...")).toHaveValue("calculateSum");
+
+    act(() => {
+      fireEvent.change(screen.getByPlaceholderText("Search files by name or path..."), {
+        target: { value: "text:calculateSum" },
+      });
+    });
+
+    expect(filesButton).toHaveAttribute("aria-pressed", "false");
+    expect(contentButton).toHaveAttribute("aria-pressed", "true");
+  });
 });
