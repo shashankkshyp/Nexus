@@ -937,3 +937,27 @@ describe("ExportPopover - Issue #85: Persisted export failure details in retry U
     });
   });
 });
+
+describe("Repository description limit", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    currentProjectMock = { _id: PROJECT_ID, name: "my-test-project" };
+  });
+
+  it.each([349, 350, 351])("updates feedback and validates %i characters", async (length) => {
+    render(<ExportPopover projectId={PROJECT_ID} />);
+    fireEvent.click(screen.getByRole("button", { name: "Export" }));
+    const description = screen.getByLabelText("Description");
+    expect(description.getAttribute("maxLength")).toBe("350");
+    fireEvent.change(description, { target: { value: "a".repeat(length) } });
+    expect(screen.getByText(`${Math.max(0, 350 - length)} characters remaining`)).toBeDefined();
+    mockPost.mockResolvedValueOnce({});
+    fireEvent.click(screen.getByRole("button", { name: "Create Repository" }));
+    if (length <= 350) {
+      await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(1));
+    } else {
+      await waitFor(() => expect(screen.getByText("Description is too long")).toBeDefined());
+      expect(mockPost).not.toHaveBeenCalled();
+    }
+  });
+});

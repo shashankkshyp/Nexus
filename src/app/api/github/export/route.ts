@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_REPOSITORY_DESCRIPTION_LENGTH } from "@/features/projects/utils/github-export";
 import { NextResponse } from "next/server";
 import { auth, clerkClient } from "@clerk/nextjs/server";
 
@@ -14,7 +15,7 @@ export const requestSchema = z
     projectId: z.string(),
     repoName: z.string().min(1).max(100).optional(),
     visibility: z.enum(["public", "private"]).default("private"),
-    description: z.string().max(350).optional(),
+    description: z.string().max(MAX_REPOSITORY_DESCRIPTION_LENGTH).optional(),
     commitMessage: z.string().trim().min(1).max(200).optional(),
   })
   .superRefine((data, ctx) => {
