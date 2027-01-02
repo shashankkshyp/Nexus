@@ -6,9 +6,17 @@ import { FitAddon } from "@xterm/addon-fit";
 
 import "@xterm/xterm/css/xterm.css";
 
+import { pendingTerminalOutput } from "@/features/preview/utils/terminal-output-buffer";
+
 interface PreviewTerminalProps {
   projectId?: string;
   output?: string;
+  /**
+   * Characters dropped from the front of `output` by the bounded output
+   * buffer. Lets the terminal find new output even after older text was
+   * trimmed. Defaults to 0 (nothing trimmed).
+   */
+  outputOffset?: number;
   onData?: (data: string) => void;
   onResize?: (dimensions: { cols: number; rows: number }) => void;
   onClearRef?: React.MutableRefObject<(() => void) | null>;
@@ -18,6 +26,7 @@ interface PreviewTerminalProps {
 export const PreviewTerminal = ({
   projectId,
   output = "",
+  outputOffset = 0,
   onData,
   onResize,
   onClearRef,
@@ -26,7 +35,8 @@ export const PreviewTerminal = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
-  const lastLengthRef = useRef(0);
+  // Absolute character offset (since the last reset) already written to xterm.
+  const consumedRef = useRef(0);
   const previousProjectIdRef = useRef(projectId);
   const resizeFrameRef = useRef<number | null>(null);
   const lastDimensionsRef = useRef<{ cols: number; rows: number } | null>(null);
@@ -147,7 +157,7 @@ export const PreviewTerminal = ({
     if (previousProjectIdRef.current === projectId) return;
 
     terminalRef.current?.clear();
-    lastLengthRef.current = 0;
+    consumedRef.current = 0;
     previousProjectIdRef.current = projectId;
   }, [projectId]);
 
@@ -155,17 +165,20 @@ export const PreviewTerminal = ({
   useEffect(() => {
     if (!terminalRef.current) return;
 
-    if (output.length < lastLengthRef.current) {
+    const pending = pendingTerminalOutput(consumedRef.current, {
+      text: output,
+      trimmedChars: outputOffset,
+    });
+
+    if (pending.reset) {
       terminalRef.current.clear();
-      lastLengthRef.current = 0;
     }
 
-    const newData = output.slice(lastLengthRef.current);
-    if (newData) {
-      terminalRef.current.write(newData);
-      lastLengthRef.current = output.length;
+    if (pending.data) {
+      terminalRef.current.write(pending.data);
     }
-  }, [output]);
+    consumedRef.current = pending.consumed;
+  }, [output, outputOffset]);
 
   return (
     <div
