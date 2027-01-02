@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 
 const mockProjectAlpha = {
@@ -192,6 +192,29 @@ describe("selected project navigation (Issue #141)", () => {
     const continueLink = screen.getByRole("link", { name: /Beta workspace/ });
     expect(continueLink).toHaveAttribute("href", "/projects/project_beta");
     expect(continueLink).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: /Alpha workspace/ })).not.toHaveAttribute("aria-current");
+  });
+
+  it("marks only the active selected project link with aria-current", () => {
+    const { rerender } = render(<ProjectsList onViewAll={vi.fn()} />);
+
+    const alphaLink = screen.getByRole("link", { name: /Alpha workspace/ });
+    const betaLink = screen.getByRole("link", { name: /Beta workspace/ });
+    expect(alphaLink).not.toHaveAttribute("aria-current");
+    expect(betaLink).not.toHaveAttribute("aria-current");
+
+    act(() => {
+      useSelectedProjectStore.getState().setSelectedProjectId(projectId("project_beta"));
+    });
+    rerender(<ProjectsList onViewAll={vi.fn()} />);
+
+    expect(screen.getByRole("link", { name: /Beta workspace/ })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(screen.getByRole("link", { name: /Alpha workspace/ })).not.toHaveAttribute(
+      "aria-current",
+    );
   });
 
   it("rehydrates the selected project after returning to the list in a fresh page session", async () => {

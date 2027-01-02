@@ -131,16 +131,19 @@ const ProjectItem = ({
   data,
   onDelete,
   onSelect,
+  isSelected,
 }: {
   data: Doc<"projects">;
   onDelete: (project: Doc<"projects">) => void;
   onSelect: (projectId: Id<"projects">) => void;
+  isSelected: boolean;
 }) => {
   return (
     <li className="flex items-center justify-between w-full group py-1">
       <Link
         href={`/projects/${data._id}`}
         onClick={() => onSelect(data._id)}
+        aria-current={isSelected ? "page" : undefined}
         className="text-sm text-foreground/60 font-medium hover:text-foreground flex items-center justify-between flex-1 min-w-0 pr-2"
       >
         <div className="flex items-center gap-2 truncate">
@@ -346,6 +349,7 @@ export const ProjectsList = ({
                   data={project}
                   onDelete={(proj) => setProjectToDelete(proj)}
                   onSelect={setSelectedProjectId}
+                  isSelected={project._id === selectedProjectId}
                 />
               ))}
             </ul>
