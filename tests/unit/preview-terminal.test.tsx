@@ -738,3 +738,89 @@ describe("Issue #47 — Accessible Clear-Terminal Control", () => {
     });
   });
 });
+
+describe("Issue #255 — bounded terminal output in the terminal view", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockClearFn = vi.fn();
+    mockWriteFn = vi.fn();
+  });
+
+  it("writes only new output after the buffer trims older text", () => {
+    const { rerender } = render(
+      <PreviewTerminal projectId="p" output={"0123456789"} outputOffset={0} />,
+    );
+    expect(mockWriteFn.mock.calls.map((c) => c[0])).toEqual(["0123456789"]);
+
+    // 5 chars appended, 5 oldest trimmed: retained tail is chars 5..15.
+    rerender(
+      <PreviewTerminal projectId="p" output={"56789abcde"} outputOffset={5} />,
+    );
+    expect(mockWriteFn.mock.calls.map((c) => c[0])).toEqual([
+      "0123456789",
+      "abcde",
+    ]);
+    expect(mockClearFn).not.toHaveBeenCalled();
+
+    // Same retained length again, more trimming: still only the new tail.
+    rerender(
+      <PreviewTerminal projectId="p" output={"bcdefghijk"} outputOffset={6} />,
+    );
+    // consumed=15, retained starts at 6, so chars 9..10 of the tail are new.
+    expect(mockWriteFn.mock.calls[2][0]).toBe("k");
+  });
+
+  it("keeps the final bytes when a process exits after the bound is reached", () => {
+    const { rerender } = render(
+      <PreviewTerminal projectId="p" output={"aaaa"} outputOffset={100} />,
+    );
+    rerender(
+      <PreviewTerminal
+        projectId="p"
+        output={"aa\n[Process completed - exit code 0]\n"}
+        outputOffset={102}
+      />,
+    );
+    const written = mockWriteFn.mock.calls.map((c) => c[0]).join("");
+    expect(written.endsWith("[Process completed - exit code 0]\n")).toBe(true);
+  });
+
+  it("does not replay retained output after the terminal is cleared", () => {
+    const clearRef = { current: null as (() => void) | null };
+    const { rerender } = render(
+      <PreviewTerminal
+        projectId="p"
+        output={"56789"}
+        outputOffset={5}
+        onClearRef={clearRef}
+      />,
+    );
+    act(() => {
+      clearRef.current?.();
+    });
+    rerender(
+      <PreviewTerminal
+        projectId="p"
+        output={"6789xy"}
+        outputOffset={6}
+        onClearRef={clearRef}
+      />,
+    );
+    expect(mockWriteFn.mock.calls.map((c) => c[0])).toEqual(["56789", "xy"]);
+  });
+
+  it("clears stale output when the buffer is reset on restart", () => {
+    const { rerender } = render(
+      <PreviewTerminal projectId="p" output={"old run"} outputOffset={20} />,
+    );
+    rerender(<PreviewTerminal projectId="p" output={""} outputOffset={0} />);
+    expect(mockClearFn).toHaveBeenCalledTimes(1);
+    rerender(
+      <PreviewTerminal projectId="p" output={"new run"} outputOffset={0} />,
+    );
+    expect(mockWriteFn.mock.calls.map((c) => c[0])).toEqual([
+      "old run",
+      "new run",
+    ]);
+  });
+});

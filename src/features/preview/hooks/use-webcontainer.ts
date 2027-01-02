@@ -17,6 +17,10 @@ import {
 import { parseCommand } from "@/features/preview/utils/command-parser";
 import { PreviewSyncError, writeBinaryFiles } from "@/features/preview/utils/binary-files";
 import { usePreviewFiles } from "@/features/projects/hooks/use-files";
+import {
+  appendTerminalOutput,
+  EMPTY_TERMINAL_OUTPUT,
+} from "@/features/preview/utils/terminal-output-buffer";
 
 import { Id } from "../../../../convex/_generated/dataModel";
 
@@ -89,7 +93,7 @@ export const useWebContainer = ({
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [restartKey, setRestartKey] = useState(0);
-  const [terminalOutput, setTerminalOutput] = useState("");
+  const [terminalOutput, setTerminalOutput] = useState(EMPTY_TERMINAL_OUTPUT);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [resyncTrigger, setResyncTrigger] = useState(0);
@@ -144,7 +148,7 @@ export const useWebContainer = ({
       setStatus("idle");
       setPreviewUrl(null);
       setError(null);
-      setTerminalOutput("");
+      setTerminalOutput(EMPTY_TERMINAL_OUTPUT);
       setIsSyncing(false);
       setSyncError(null);
     }
@@ -169,7 +173,7 @@ export const useWebContainer = ({
 
   // Append data safely to terminal output
   const appendOutput = useCallback((data: string) => {
-    setTerminalOutput((prev) => prev + data);
+    setTerminalOutput((prev) => appendTerminalOutput(prev, data));
   }, []);
 
   // Send input data from xterm directly to interactive shell input stream
@@ -214,7 +218,7 @@ export const useWebContainer = ({
       try {
         setStatus("booting");
         setError(null);
-        setTerminalOutput("");
+        setTerminalOutput(EMPTY_TERMINAL_OUTPUT);
 
         const isReusingProjectContainer =
           webcontainerInstance !== null &&
@@ -641,7 +645,10 @@ export const useWebContainer = ({
     syncError,
     isStale,
     resync,
-    terminalOutput,
+    terminalOutput: terminalOutput.text,
+    // Characters dropped from the front of terminalOutput once the bounded
+    // buffer limit is reached (see MAX_TERMINAL_OUTPUT_CHARS).
+    terminalOutputOffset: terminalOutput.trimmedChars,
     sendTerminalInput,
     resizeTerminal,
     interruptForegroundProcess,
