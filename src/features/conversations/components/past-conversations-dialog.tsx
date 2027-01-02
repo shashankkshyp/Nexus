@@ -42,6 +42,10 @@ import {
 
 import { Id, Doc } from "../../../../convex/_generated/dataModel";
 
+// Keep in sync with MAX_CONVERSATION_TITLE_LENGTH in convex/conversations.ts,
+// which enforces the same limit in the create and rename mutations.
+const MAX_CONVERSATION_TITLE_LENGTH = 100;
+
 class ConversationsErrorBoundary extends Component<
   { children: ReactNode; resetKey: string; onRetry: () => void },
   { hasError: boolean }
@@ -187,6 +191,7 @@ const PastConversationsContent = ({
                 <Input
                   value={editTitle}
                   onChange={(e) => onEditTitleChange(e.target.value)}
+                  maxLength={MAX_CONVERSATION_TITLE_LENGTH}
                   disabled={isRenaming}
                   autoFocus
                   aria-label="Conversation title"
@@ -206,7 +211,11 @@ const PastConversationsContent = ({
                   size="icon-xs"
                   aria-label="Save conversation title"
                   title="Save"
-                  disabled={isRenaming || !editTitle.trim()}
+                  disabled={
+                    isRenaming ||
+                    !editTitle.trim() ||
+                    editTitle.trim().length > MAX_CONVERSATION_TITLE_LENGTH
+                  }
                   onClick={(e) => onSaveRename(e, conversation._id)}
                 >
                   {isRenaming ? (
@@ -383,6 +392,12 @@ export const PastConversationsDialog = ({
     const trimmedTitle = editTitle.trim();
     if (!trimmedTitle) {
       toast.error("Conversation title cannot be empty");
+      return;
+    }
+    if (trimmedTitle.length > MAX_CONVERSATION_TITLE_LENGTH) {
+      toast.error(
+        `Conversation title can have at most ${MAX_CONVERSATION_TITLE_LENGTH} characters`
+      );
       return;
     }
 

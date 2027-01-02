@@ -167,6 +167,7 @@ import { PastConversationsDialog } from "@/features/conversations/components/pas
 
 describe("Convex rename mutation logic (Issue #67)", () => {
   let renameMutationHandler: any;
+  let createMutationHandler: any;
   let mockDb: {
     conversations: Map<string, any>;
     projects: Map<string, any>;
@@ -224,6 +225,7 @@ describe("Convex rename mutation logic (Issue #67)", () => {
     const fn = new Function("require", "exports", "module", transpiled);
     fn(customRequire, m.exports, m);
     renameMutationHandler = m.exports.rename.handler;
+    createMutationHandler = m.exports.create.handler;
   });
 
   const createCtx = () => ({
@@ -237,6 +239,11 @@ describe("Convex rename mutation logic (Issue #67)", () => {
         const updated = { ...existing, ...fields };
         (mockDb as any)[table]?.set(id, updated);
         return updated;
+      },
+      insert: async (table: string, doc: any) => {
+        const id = `${table}_new`;
+        (mockDb as any)[table]?.set(id, { _id: id, ...doc });
+        return id;
       },
     },
   });
@@ -413,6 +420,63 @@ describe("Convex rename mutation logic (Issue #67)", () => {
     expect(mockDb.conversations.get("conv_1")._id).toBe("conv_1");
     expect(mockDb.messages.get("msg_1").content).toBe("Hello");
   });
+
+  it("10. Rename rejects a title longer than 100 characters and keeps the stored title", async () => {
+    mockDb.projects.set("proj_1", { _id: "proj_1", ownerId: "user_owner" });
+    mockDb.conversations.set("conv_1", {
+      _id: "conv_1",
+      projectId: "proj_1",
+      title: "Initial Title",
+      updatedAt: 100,
+    });
+
+    const ctx = createCtx();
+    await expect(
+      renameMutationHandler(ctx, {
+        conversationId: "conv_1",
+        title: "a".repeat(101),
+      }),
+    ).rejects.toThrow("Conversation title can have at most 100 characters");
+
+    expect(mockDb.conversations.get("conv_1").title).toBe("Initial Title");
+  });
+
+  it("11. Rename accepts a title of exactly 100 characters", async () => {
+    mockDb.projects.set("proj_1", { _id: "proj_1", ownerId: "user_owner" });
+    mockDb.conversations.set("conv_1", {
+      _id: "conv_1",
+      projectId: "proj_1",
+      title: "Initial Title",
+      updatedAt: 100,
+    });
+
+    const ctx = createCtx();
+    await renameMutationHandler(ctx, {
+      conversationId: "conv_1",
+      title: "b".repeat(100),
+    });
+
+    expect(mockDb.conversations.get("conv_1").title).toHaveLength(100);
+  });
+
+  it("12. Create mutation rejects oversized titles and accepts exactly 100 characters", async () => {
+    mockDb.projects.set("proj_1", { _id: "proj_1", ownerId: "user_owner" });
+
+    const ctx = createCtx();
+    await expect(
+      createMutationHandler(ctx, {
+        projectId: "proj_1",
+        title: "c".repeat(101),
+      }),
+    ).rejects.toThrow("Conversation title can have at most 100 characters");
+    expect(mockDb.conversations.size).toBe(0);
+
+    const createdId = await createMutationHandler(ctx, {
+      projectId: "proj_1",
+      title: "d".repeat(100),
+    });
+    expect(mockDb.conversations.get(createdId).title).toHaveLength(100);
+  });
 });
 
 describe("PastConversationsDialog - Rename UI and Accessibility (Issue #67)", () => {
@@ -564,6 +628,38 @@ describe("PastConversationsDialog - Rename UI and Accessibility (Issue #67)", ()
 
     expect(mockRenameConversation).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledWith("Conversation title cannot be empty");
+  });
+
+  it("rename input caps length at 100 and blocks over-limit saves with an error toast", async () => {
+    render(
+      <PastConversationsDialog
+        projectId={projectId}
+        open={true}
+        onOpenChange={mockOnOpenChange}
+        onSelect={mockOnSelect}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Rename First Conversation" }));
+
+    const input = screen.getByRole("textbox", {
+      name: "Conversation title",
+    }) as HTMLInputElement;
+    expect(input.maxLength).toBe(100);
+
+    fireEvent.change(input, { target: { value: "a".repeat(101) } });
+
+    const saveBtn = screen.getByRole("button", {
+      name: "Save conversation title",
+    }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
+
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(mockRenameConversation).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(
+      "Conversation title can have at most 100 characters",
+    );
   });
 
   it("shows error toast when rename mutation rejects and preserves editing state", async () => {
