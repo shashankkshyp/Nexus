@@ -234,6 +234,38 @@ export const purgeExecutionEvents = internalMutation({
   },
 });
 
+const MAX_PREVIEW_COMMAND_LENGTH = 500;
+const MAX_ENV_VARIABLE_VALUE_LENGTH = 4096;
+
+const ENV_VAR_NAME_REGEX = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function validatePreviewSettings(settings: {
+  installCommand?: string;
+  devCommand?: string;
+  envVariables?: Record<string, string>;
+}) {
+  for (const [field, command] of [
+    ["installCommand", settings.installCommand],
+    ["devCommand", settings.devCommand],
+  ] as const) {
+    if (command !== undefined && command.length > MAX_PREVIEW_COMMAND_LENGTH) {
+      throw new Error(`${field} must be at most ${MAX_PREVIEW_COMMAND_LENGTH} characters`);
+    }
+  }
+
+  for (const [name, value] of Object.entries(settings.envVariables ?? {})) {
+    if (!ENV_VAR_NAME_REGEX.test(name)) {
+      throw new Error("Invalid environment variable name");
+    }
+
+    if (value.length > MAX_ENV_VARIABLE_VALUE_LENGTH) {
+      throw new Error(
+        `Environment variable values must be at most ${MAX_ENV_VARIABLE_VALUE_LENGTH} characters`,
+      );
+    }
+  }
+}
+
 export const updateSettings = mutation({
   args: {
     id: v.id("projects"),
@@ -252,6 +284,8 @@ export const updateSettings = mutation({
 
     if (project.ownerId !== identity.subject)
       throw new Error("Unauthorized to update this project");
+
+    validatePreviewSettings(args.settings);
 
     await ctx.db.patch("projects", args.id, {
       settings: args.settings,
