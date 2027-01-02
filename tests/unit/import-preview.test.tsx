@@ -272,4 +272,158 @@ describe("GitHub Import Preview & Confirmation Flow (Issue #128)", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Repository not found or you do not have permission");
   });
+
+  describe("Issue #270: stale import dialog state", () => {
+    const failingPost = (message: string) => ({
+      json: vi.fn().mockRejectedValue(
+        new HTTPError(
+          {
+            json: vi.fn().mockResolvedValue({ error: message }),
+          } as unknown as Response,
+          new Request("https://github.com"),
+          {} as ConstructorParameters<typeof HTTPError>[2]
+        )
+      ),
+    });
+
+    it("clears the GitHub-connection error and its Connect button when the URL is edited", async () => {
+      mockPost.mockReturnValueOnce(
+        failingPost("GitHub not connected. Please reconnect your GitHub account.")
+      );
+      mockPost.mockReturnValueOnce(
+        failingPost("Repository not found or you do not have permission to access it.")
+      );
+
+      render(<ImportGithubDialog open={true} onOpenChange={onOpenChange} />);
+
+      const input = screen.getByLabelText("Repository URL");
+      fireEvent.change(input, { target: { value: repoUrl } });
+      await act(async () => {
+        fireEvent.submit(input.closest("form")!);
+      });
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("not connected");
+      expect(
+        screen.getByRole("button", { name: "Connect GitHub" })
+      ).toBeInTheDocument();
+
+      fireEvent.change(input, {
+        target: { value: "https://github.com/facebook/react-new" },
+      });
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Connect GitHub" })
+      ).not.toBeInTheDocument();
+
+      await act(async () => {
+        fireEvent.submit(input.closest("form")!);
+      });
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Repository not found"
+      );
+      expect(
+        screen.queryByRole("button", { name: "Connect GitHub" })
+      ).not.toBeInTheDocument();
+    });
+
+    it("retries cleanly after an error without showing stale state", async () => {
+      mockPost
+        .mockReturnValueOnce(
+          failingPost("Repository not found or you do not have permission to access it.")
+        )
+        .mockReturnValueOnce(
+          settleKy({
+            success: true,
+            owner: "facebook",
+            repo: "react",
+            defaultBranch: "main",
+            fileCount: 5,
+            sampleFiles: ["README.md"],
+          })
+        );
+
+      render(<ImportGithubDialog open={true} onOpenChange={onOpenChange} />);
+
+      const input = screen.getByLabelText("Repository URL");
+      fireEvent.change(input, {
+        target: { value: "https://github.com/facebook/wrong" },
+      });
+      await act(async () => {
+        fireEvent.submit(input.closest("form")!);
+      });
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Repository not found"
+      );
+
+      fireEvent.change(input, { target: { value: repoUrl } });
+      await act(async () => {
+        fireEvent.submit(input.closest("form")!);
+      });
+
+      expect(await screen.findByText("facebook/react")).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it("Back to URL clears a confirm-import error and keeps the entered URL", async () => {
+      mockPost
+        .mockReturnValueOnce(
+          settleKy({
+            success: true,
+            owner: "facebook",
+            repo: "react",
+            defaultBranch: "main",
+            fileCount: 5,
+            sampleFiles: ["README.md"],
+          })
+        )
+        .mockReturnValueOnce(
+          failingPost("GitHub not connected. Please reconnect your GitHub account.")
+        );
+
+      render(<ImportGithubDialog open={true} onOpenChange={onOpenChange} />);
+
+      const input = screen.getByLabelText("Repository URL");
+      fireEvent.change(input, { target: { value: repoUrl } });
+      fireEvent.submit(input.closest("form")!);
+      expect(await screen.findByText("facebook/react")).toBeInTheDocument();
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Confirm Import" }));
+      });
+      expect(await screen.findByRole("alert")).toHaveTextContent("not connected");
+      expect(
+        screen.getByRole("button", { name: "Connect GitHub" })
+      ).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Back to URL" }));
+
+      expect(screen.getByLabelText("Repository URL")).toHaveValue(repoUrl);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Connect GitHub" })
+      ).not.toBeInTheDocument();
+      expect(screen.queryByText("Confirm Import")).not.toBeInTheDocument();
+    });
+
+    it("closing the dialog resets the URL and clears the shown error", async () => {
+      mockPost.mockReturnValueOnce(
+        failingPost("Repository not found or you do not have permission to access it.")
+      );
+
+      render(<ImportGithubDialog open={true} onOpenChange={onOpenChange} />);
+
+      const input = screen.getByLabelText("Repository URL");
+      fireEvent.change(input, { target: { value: repoUrl } });
+      await act(async () => {
+        fireEvent.submit(input.closest("form")!);
+      });
+      expect(await screen.findByRole("alert")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+      expect(screen.getByLabelText("Repository URL")).toHaveValue("");
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+  });
 });
