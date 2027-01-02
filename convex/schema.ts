@@ -136,7 +136,11 @@ export default defineSchema({
     ),
   })
     .index("by_conversation", ["conversationId"])
-    .index("by_project_status", ["projectId", "status"]),
+    .index("by_project_status", ["projectId", "status"])
+    .searchIndex("search_by_content", {
+      searchField: "content",
+      filterFields: ["projectId"],
+    }),
 
   // One row per user: AI units spent in the current minute and day (UTC).
   aiUsage: defineTable({
