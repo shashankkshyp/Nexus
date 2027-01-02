@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
 import React from "react";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -40,7 +40,13 @@ vi.mock("@/features/projects/components/project-settings-dialog", () => ({
   },
 }));
 
-const mockProject = {
+const mockProject: {
+  _id: string;
+  name: string;
+  updatedAt: number;
+  importStatus?: string;
+  importProgress?: { errorMessage?: string };
+} = {
   _id: "proj_123",
   name: "Test Project",
   updatedAt: Date.now(),
@@ -89,6 +95,33 @@ describe("Navbar - Project Settings button accessibility", () => {
 
     expect(mockProjectSettingsOpen).toBe(true);
     expect(screen.getByTestId("project-settings-dialog")).toBeDefined();
+  });
+});
+
+describe("Navbar - failed import", () => {
+  afterEach(() => {
+    mockProject.importStatus = undefined;
+    mockProject.importProgress = undefined;
+  });
+
+  it.each([
+    ["Repository o/r was not found on GitHub.", "Repository o/r was not found on GitHub."],
+    [undefined, "Something went wrong. Please try again."],
+  ])("shows why the import failed", async (errorMessage, shown) => {
+    mockProject.importStatus = "failed";
+    mockProject.importProgress = { errorMessage };
+    renderNavbar();
+
+    fireEvent.focus(screen.getByRole("button", { name: "Import failed" }));
+
+    expect((await screen.findByRole("tooltip")).textContent).toBe(shown);
+  });
+
+  it("shows nothing for other projects", () => {
+    mockProject.importStatus = "completed";
+    renderNavbar();
+
+    expect(screen.queryByText("Import failed")).toBeNull();
   });
 });
 
