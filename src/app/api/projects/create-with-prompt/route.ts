@@ -11,13 +11,14 @@ import {
 import { DEFAULT_CONVERSATION_TITLE } from "@/features/conversations/constants";
 
 import { inngest } from "@/inngest/client";
+import { projectPromptSchema } from "@/features/projects/utils/project-prompt";
 import { enforceAiRateLimit } from "@/lib/ai-rate-limit";
 import { convex } from "@/lib/convex-client";
 
 import { api } from "../../../../../convex/_generated/api";
 
 export const requestSchema = z.object({
-  prompt: z.string().trim().min(1, "Prompt cannot be empty"),
+  prompt: projectPromptSchema,
 });
 
 export async function POST(request: Request) {
@@ -36,7 +37,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const body = await request.json();
+  const body: unknown = await request.json().catch(() => null);
   const parsedBody = requestSchema.safeParse(body);
 
   if (!parsedBody.success) {
