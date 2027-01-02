@@ -104,7 +104,7 @@ const ContinueCard = ({
               <Button
                 variant="ghost"
                 size="icon-sm"
-                className="size-7 text-muted-foreground hover:text-foreground"
+                className="size-7 text-muted-foreground hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:text-foreground"
                 aria-label={`Actions for ${data.name}`}
               >
                 <MoreVerticalIcon className="size-4" />
@@ -156,7 +156,7 @@ const ProjectItem = ({
           <Button
             variant="ghost"
             size="icon-xs"
-            className="size-6 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-foreground transition-opacity"
+            className="size-6 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring transition-opacity"
             aria-label={`Actions for ${data.name}`}
           >
             <MoreVerticalIcon className="size-3.5" />
