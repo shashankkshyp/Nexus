@@ -13,6 +13,13 @@ export default defineSchema({
         v.literal("failed"),
       ),
     ),
+    // Non-secret source repository metadata used to retry failed imports.
+    importSource: v.optional(
+      v.object({
+        owner: v.string(),
+        repo: v.string(),
+      }),
+    ),
     exportRunId: v.optional(v.string()),
     exportStatus: v.optional(
       v.union(

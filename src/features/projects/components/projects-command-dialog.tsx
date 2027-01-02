@@ -3,7 +3,7 @@
 import { Component, ReactNode, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { FaGithub } from "react-icons/fa";
-import { AlertCircleIcon, GlobeIcon, Loader2Icon, Trash2Icon } from "lucide-react";
+import { AlertCircleIcon, GlobeIcon, Loader2Icon, RefreshCwIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -21,6 +21,7 @@ import {
   useProjectsPaginated,
 } from "../hooks/use-projects";
 import { Doc } from "../../../../convex/_generated/dataModel";
+import { retryGithubImport } from "../utils/retry-github-import";
 import { DeleteProjectDialog } from "./delete-project-dialog";
 
 interface ProjectsCommandDialogProps {
@@ -94,11 +95,13 @@ const ProjectsCommandContent = ({
   search,
   onSelect,
   onDeleteRequest,
+  onRetryImport,
 }: {
   open: boolean;
   search: string;
   onSelect: (projectId: string) => void;
   onDeleteRequest: (project: Doc<"projects">) => void;
+  onRetryImport: (project: Doc<"projects">) => void;
 }) => {
   const { results, status, loadMore } = useProjectsPaginated({
     search,
@@ -140,18 +143,35 @@ const ProjectsCommandContent = ({
             {getProjectIcon(project)}
             <span className="truncate">{project.name}</span>
           </div>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            className="size-6 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-destructive hover:bg-destructive/10 transition-opacity"
-            title="Delete project"
-            onClick={(e) => {
-              e.stopPropagation();
-              onDeleteRequest(project);
-            }}
-          >
-            <Trash2Icon className="size-3.5" />
-          </Button>
+          <div className="flex items-center gap-1 shrink-0">
+            {project.importStatus === "failed" && project.importSource && (
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                className="size-6 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-foreground transition-opacity"
+                aria-label={`Retry import for ${project.name}`}
+                title="Retry import"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRetryImport(project);
+                }}
+              >
+                <RefreshCwIcon className="size-3.5" />
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              className="size-6 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-destructive hover:bg-destructive/10 transition-opacity"
+              title="Delete project"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDeleteRequest(project);
+              }}
+            >
+              <Trash2Icon className="size-3.5" />
+            </Button>
+          </div>
         </CommandItem>
       ))}
       {(status === "CanLoadMore" || status === "LoadingMore") && (
@@ -274,6 +294,7 @@ export const ProjectsCommandDialog = ({
               search={debouncedSearch}
               onSelect={handleSelect}
               onDeleteRequest={setProjectToDelete}
+              onRetryImport={(project) => void retryGithubImport(project._id)}
             />
           </ProjectsErrorBoundary>
         </CommandList>

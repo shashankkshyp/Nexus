@@ -30,6 +30,7 @@ import { Doc, Id } from "../../../../convex/_generated/dataModel";
 import { useProject, useProjectsPartial, useDeleteProject } from "../hooks/use-projects";
 import { useSelectedProjectStore } from "../store/use-selected-project-store";
 import { resolveProjectsListState } from "../utils/projects-list-state";
+import { retryGithubImport } from "../utils/retry-github-import";
 import { DeleteProjectDialog } from "./delete-project-dialog";
 
 const formatTimestamp = (timestamp: number) => {
@@ -61,11 +62,13 @@ interface ProjectsListProps {
 const ContinueCard = ({
   data,
   onDelete,
+  onRetryImport,
   onSelect,
   isSelected,
 }: {
   data: Doc<"projects">;
   onDelete: (project: Doc<"projects">) => void;
+  onRetryImport: (project: Doc<"projects">) => void;
   onSelect: (projectId: Id<"projects">) => void;
   isSelected: boolean;
 }) => {
@@ -111,6 +114,15 @@ const ContinueCard = ({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
+              {data.importStatus === "failed" && data.importSource && (
+                <DropdownMenuItem
+                  onClick={() => onRetryImport(data)}
+                  className="cursor-pointer"
+                >
+                  <RefreshCwIcon className="size-4" />
+                  <span>Retry Import</span>
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem
                 variant="destructive"
                 onClick={() => onDelete(data)}
@@ -130,10 +142,12 @@ const ContinueCard = ({
 const ProjectItem = ({
   data,
   onDelete,
+  onRetryImport,
   onSelect,
 }: {
   data: Doc<"projects">;
   onDelete: (project: Doc<"projects">) => void;
+  onRetryImport: (project: Doc<"projects">) => void;
   onSelect: (projectId: Id<"projects">) => void;
 }) => {
   return (
@@ -163,6 +177,15 @@ const ProjectItem = ({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          {data.importStatus === "failed" && data.importSource && (
+            <DropdownMenuItem
+              onClick={() => onRetryImport(data)}
+              className="cursor-pointer"
+            >
+              <RefreshCwIcon className="size-4" />
+              <span>Retry Import</span>
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem
             variant="destructive"
             onClick={() => onDelete(data)}
@@ -314,6 +337,10 @@ export const ProjectsList = ({
     (project) => project._id !== continueProject?._id,
   );
 
+  const handleRetryImport = async (project: Doc<"projects">) => {
+    await retryGithubImport(project._id);
+  };
+
   return (
     <>
       <div className="flex flex-col gap-4">
@@ -321,6 +348,7 @@ export const ProjectsList = ({
           <ContinueCard
             data={continueProject}
             onDelete={(proj) => setProjectToDelete(proj)}
+            onRetryImport={handleRetryImport}
             onSelect={setSelectedProjectId}
             isSelected={Boolean(selectedProjectId && selectedProject)}
           />
@@ -345,6 +373,7 @@ export const ProjectsList = ({
                   key={project._id}
                   data={project}
                   onDelete={(proj) => setProjectToDelete(proj)}
+                  onRetryImport={handleRetryImport}
                   onSelect={setSelectedProjectId}
                 />
               ))}

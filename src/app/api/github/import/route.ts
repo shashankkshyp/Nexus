@@ -146,6 +146,7 @@ export async function POST(request: Request) {
     internalKey,
     name: repo,
     ownerId: userId,
+    importSource: { owner, repo },
   });
 
   const event = await inngest.send({
