@@ -5,6 +5,7 @@ import ky from "ky";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
 
+import { MAX_PROJECT_PROMPT_LENGTH } from "@/features/projects/utils/project-prompt";
 import { aiLimitMessage } from "@/lib/ai-limit-message";
 
 import {
@@ -40,6 +41,8 @@ export const NewProjectDialog = ({
   const [input, setInput] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const promptTooLong = input.trim().length > MAX_PROJECT_PROMPT_LENGTH;
+
   const handleSubmit = async (message: PromptInputMessage) => {
     const trimmedPrompt = message.text.trim();
 
@@ -49,7 +52,7 @@ export const NewProjectDialog = ({
       return;
     }
 
-    if (isSubmitting) return;
+    if (isSubmitting || trimmedPrompt.length > MAX_PROJECT_PROMPT_LENGTH) return;
 
     setIsSubmitting(true);
 
@@ -91,11 +94,16 @@ export const NewProjectDialog = ({
               value={input}
               data-dialog-autofocus=""
               disabled={isSubmitting}
+              aria-describedby="project-prompt-limit"
+              aria-invalid={promptTooLong}
             />
+            <p id="project-prompt-limit" className={promptTooLong ? "px-3 text-xs text-destructive" : "px-3 text-xs text-muted-foreground"}>
+              {promptTooLong ? "Prompt exceeds the limit. " : ""}{input.trim().length.toLocaleString()} / {MAX_PROJECT_PROMPT_LENGTH.toLocaleString()} characters
+            </p>
           </PromptInputBody>
           <PromptInputFooter>
              <PromptInputTools />
-             <PromptInputSubmit disabled={!input.trim() || isSubmitting} />
+             <PromptInputSubmit disabled={!input.trim() || promptTooLong || isSubmitting} />
           </PromptInputFooter>
         </PromptInput>
       </DialogContent>
