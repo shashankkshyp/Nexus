@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import { Terminal } from "@xterm/xterm";
+import { TERMINAL_SCROLLBACK_LINES } from "@/features/preview/utils/terminal-output";
 import { FitAddon } from "@xterm/addon-fit";
 
 import "@xterm/xterm/css/xterm.css";
@@ -9,6 +10,7 @@ import "@xterm/xterm/css/xterm.css";
 interface PreviewTerminalProps {
   projectId?: string;
   output?: string;
+  outputOffset?: number;
   onData?: (data: string) => void;
   onResize?: (dimensions: { cols: number; rows: number }) => void;
   onClearRef?: React.MutableRefObject<(() => void) | null>;
@@ -18,6 +20,7 @@ interface PreviewTerminalProps {
 export const PreviewTerminal = ({
   projectId,
   output = "",
+  outputOffset = 0,
   onData,
   onResize,
   onClearRef,
@@ -60,6 +63,7 @@ export const PreviewTerminal = ({
 
     const terminal = new Terminal({
       convertEol: true,
+      scrollback: TERMINAL_SCROLLBACK_LINES,
       cursorBlink: true,
       cursorStyle: "bar",
       disableStdin: disabled,
@@ -77,6 +81,7 @@ export const PreviewTerminal = ({
     terminal.loadAddon(fitAddon);
     terminal.open(containerRef.current);
 
+    lastLengthRef.current = 0;
     terminalRef.current = terminal;
     fitAddonRef.current = fitAddon;
 
@@ -155,17 +160,18 @@ export const PreviewTerminal = ({
   useEffect(() => {
     if (!terminalRef.current) return;
 
-    if (output.length < lastLengthRef.current) {
+    const end = outputOffset + output.length;
+    if (end < lastLengthRef.current || outputOffset > lastLengthRef.current) {
       terminalRef.current.clear();
-      lastLengthRef.current = 0;
+      lastLengthRef.current = outputOffset;
     }
 
-    const newData = output.slice(lastLengthRef.current);
+    const newData = output.slice(Math.max(0, lastLengthRef.current - outputOffset));
     if (newData) {
       terminalRef.current.write(newData);
-      lastLengthRef.current = output.length;
     }
-  }, [output]);
+    lastLengthRef.current = end;
+  }, [output, outputOffset, projectId, disabled]);
 
   return (
     <div
