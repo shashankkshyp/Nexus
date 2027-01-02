@@ -162,6 +162,58 @@ describe("GitHub Export Endpoints Authorization", () => {
       });
       expect(mockConvexMutation).toHaveBeenCalled();
     });
+
+    it("passes the exportRunId when cancelling an active export", async () => {
+      mockConvexQuery.mockResolvedValue({
+        _id: "proj_123",
+        ownerId: "user_owner_123",
+        exportRunId: "run_123",
+      });
+
+      const request = new Request(
+        "http://localhost:3000/api/github/export/cancel",
+        {
+          method: "POST",
+          body: JSON.stringify({ projectId: "proj_123" }),
+        }
+      );
+
+      const response = await cancelExport(request);
+
+      expect(response.status).toBe(200);
+      expect(mockInngestSend).toHaveBeenCalledWith({
+        name: "github/export.cancel",
+        data: {
+          projectId: "proj_123",
+          exportRunId: "run_123",
+        },
+      });
+
+      expect(mockConvexMutation).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          projectId: "proj_123",
+          exportRunId: "run_123",
+          status: "cancelled",
+        })
+      );
+    });
+
+    it("does not query or mutate when the request body is invalid", async () => {
+      const request = new Request(
+        "http://localhost:3000/api/github/export/cancel",
+        {
+          method: "POST",
+          body: JSON.stringify({ projectId: 123 }),
+        }
+      );
+
+      const response = await cancelExport(request);
+
+      expect(response.status).toBe(400);
+      expect(mockConvexQuery).not.toHaveBeenCalled();
+      expect(mockConvexMutation).not.toHaveBeenCalled();
+    });
   });
 
   describe("POST /api/github/export/reset", () => {
@@ -204,6 +256,24 @@ describe("GitHub Export Endpoints Authorization", () => {
       expect(response.status).toBe(400);
       const data = await response.json();
       expect(data).toEqual({ error: "Invalid request body" });
+    });
+
+    it("returns 400 when unlink is not a boolean", async () => {
+      const request = new Request(
+        "http://localhost:3000/api/github/export/reset",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            projectId: "proj_123",
+            unlink: "yes",
+          }),
+        }
+      );
+
+      const response = await resetExport(request);
+
+      expect(response.status).toBe(400);
+      expect(mockConvexQuery).not.toHaveBeenCalled();
     });
 
     it("returns 500 when NEXUS_CONVEX_INTERNAL_KEY is not configured", async () => {
@@ -277,6 +347,155 @@ describe("GitHub Export Endpoints Authorization", () => {
         projectId: "proj_123",
       });
       expect(mockConvexMutation).toHaveBeenCalled();
+    });
+
+    it("cancels an active export before resetting it", async () => {
+      mockConvexQuery.mockResolvedValue({
+        _id: "proj_123",
+        ownerId: "user_owner_123",
+        exportStatus: "exporting",
+        exportRunId: "run_123",
+      });
+
+      const request = new Request(
+        "http://localhost:3000/api/github/export/reset",
+        {
+          method: "POST",
+          body: JSON.stringify({ projectId: "proj_123" }),
+        }
+      );
+
+      const response = await resetExport(request);
+
+      expect(response.status).toBe(200);
+      expect(mockInngestSend).toHaveBeenCalledWith({
+        name: "github/export.cancel",
+        data: {
+          projectId: "proj_123",
+          exportRunId: "run_123",
+        },
+      });
+
+      expect(mockConvexMutation).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          projectId: "proj_123",
+          exportRunId: "run_123",
+          status: undefined,
+        })
+      );
+    });
+
+    it("does not cancel an export that is not active", async () => {
+      mockConvexQuery.mockResolvedValue({
+        _id: "proj_123",
+        ownerId: "user_owner_123",
+        exportStatus: "completed",
+      });
+
+      const request = new Request(
+        "http://localhost:3000/api/github/export/reset",
+        {
+          method: "POST",
+          body: JSON.stringify({ projectId: "proj_123" }),
+        }
+      );
+
+      const response = await resetExport(request);
+
+      expect(response.status).toBe(200);
+      expect(mockInngestSend).not.toHaveBeenCalled();
+      expect(mockConvexMutation).toHaveBeenCalled();
+    });
+
+    it("passes unlinkRepo when unlink is requested", async () => {
+      mockConvexQuery.mockResolvedValue({
+        _id: "proj_123",
+        ownerId: "user_owner_123",
+      });
+
+      const request = new Request(
+        "http://localhost:3000/api/github/export/reset",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            projectId: "proj_123",
+            unlink: true,
+          }),
+        }
+      );
+
+      const response = await resetExport(request);
+
+      expect(response.status).toBe(200);
+      expect(mockConvexMutation).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          projectId: "proj_123",
+          unlinkRepo: true,
+        })
+      );
+    });
+
+    it("returns 409 when reset encounters a stale export run", async () => {
+      mockConvexQuery.mockResolvedValue({
+        _id: "proj_123",
+        ownerId: "user_owner_123",
+      });
+
+      mockConvexMutation.mockResolvedValue({
+        updated: false,
+        reason: "stale_run",
+      });
+
+      const request = new Request(
+        "http://localhost:3000/api/github/export/reset",
+        {
+          method: "POST",
+          body: JSON.stringify({ projectId: "proj_123" }),
+        }
+      );
+
+      const response = await resetExport(request);
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({
+        error: "A newer export has started for this project.",
+        reason: "stale_run",
+      });
+    });
+
+    it("allows repeated resets for an already-reset project", async () => {
+      mockConvexQuery.mockResolvedValue({
+        _id: "proj_123",
+        ownerId: "user_owner_123",
+      });
+
+      mockConvexMutation.mockResolvedValue({ updated: true });
+
+      const request = new Request(
+        "http://localhost:3000/api/github/export/reset",
+        {
+          method: "POST",
+          body: JSON.stringify({ projectId: "proj_123" }),
+        }
+      );
+
+      const firstResponse = await resetExport(request);
+
+      const secondResponse = await resetExport(
+        new Request(
+          "http://localhost:3000/api/github/export/reset",
+          {
+            method: "POST",
+            body: JSON.stringify({ projectId: "proj_123" }),
+          }
+        )
+      );
+
+      expect(firstResponse.status).toBe(200);
+      expect(secondResponse.status).toBe(200);
+      expect(mockConvexMutation).toHaveBeenCalledTimes(2);
     });
   });
 });
