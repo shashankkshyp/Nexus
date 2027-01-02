@@ -53,6 +53,18 @@ export const ImportGithubDialog = ({
   const [isImporting, setIsImporting] = useState(false);
   const isImportingRef = useRef(false);
 
+  // Clear the request error and its GitHub-connection variant together so a
+  // stale "Connect GitHub" affordance can never outlive the error that set it.
+  const clearRequestState = () => {
+    setRequestError(null);
+    setRequiresGithubConnection(false);
+  };
+
+  const clearPreviewState = () => {
+    setPreviewData(null);
+    clearRequestState();
+  };
+
   const form = useForm({
     defaultValues: {
       url: "",
@@ -61,8 +73,7 @@ export const ImportGithubDialog = ({
       onSubmit: formSchema,
     },
     onSubmit: async ({ value }) => {
-      setRequestError(null);
-      setRequiresGithubConnection(false);
+      clearPreviewState();
 
       try {
         const preview = await ky
@@ -71,8 +82,7 @@ export const ImportGithubDialog = ({
           })
           .json<RepositoryPreviewData & { success: boolean }>();
 
-        setRequestError(null);
-        setRequiresGithubConnection(false);
+        clearRequestState();
         setPreviewData(preview);
       } catch (error) {
         if (error instanceof HTTPError) {
@@ -111,7 +121,7 @@ export const ImportGithubDialog = ({
     if (isImportingRef.current) return;
     isImportingRef.current = true;
     setIsImporting(true);
-    setRequestError(null);
+    clearRequestState();
 
     const url = form.getFieldValue("url");
 
@@ -127,7 +137,7 @@ export const ImportGithubDialog = ({
         }>();
 
       toast.success("Importing repository...");
-      setPreviewData(null);
+      clearPreviewState();
       onOpenChange(false);
       form.reset();
 
@@ -164,9 +174,7 @@ export const ImportGithubDialog = ({
   const handleResetDialog = (isOpen: boolean) => {
     onOpenChange(isOpen);
     if (!isOpen) {
-      setPreviewData(null);
-      setRequestError(null);
-      setRequiresGithubConnection(false);
+      clearPreviewState();
       setIsImporting(false);
       form.reset();
     }
@@ -273,10 +281,7 @@ export const ImportGithubDialog = ({
                 type="button"
                 variant="outline"
                 disabled={isImporting}
-                onClick={() => {
-                  setPreviewData(null);
-                  setRequestError(null);
-                }}
+                onClick={clearPreviewState}
               >
                 <ArrowLeftIcon className="size-4 mr-1" />
                 Back to URL
@@ -331,7 +336,11 @@ export const ImportGithubDialog = ({
                           name={field.name}
                           value={field.state.value}
                           onBlur={field.handleBlur}
-                          onChange={(e) => field.handleChange(e.target.value)}
+                          onChange={(e) => {
+                            field.handleChange(e.target.value);
+                            // The URL no longer matches any shown error or preview.
+                            clearPreviewState();
+                          }}
                           aria-invalid={isInvalid}
                           data-dialog-autofocus=""
                           aria-describedby={requestError ? "github-import-request-error" : undefined}
