@@ -109,29 +109,26 @@ describe("parseGitHubUrl", () => {
     });
   });
 
-  describe("F. Deep repository links", () => {
-    it("should extract only owner and repo from deep link into branch or tree", () => {
-      const result = parseGitHubUrl("https://github.com/owner/repo/tree/main/src");
-      expect(result).toEqual({
-        owner: "owner",
-        repo: "repo",
-      });
+  describe("F. Deep repository links are rejected (Issue #250)", () => {
+    it("should reject deep links into a branch or tree with a useful message", () => {
+      expect(() =>
+        parseGitHubUrl("https://github.com/owner/repo/tree/main/src")
+      ).toThrowError("Only repository root URLs are supported");
     });
 
-    it("should extract only owner and repo from blob path", () => {
-      const result = parseGitHubUrl("https://github.com/owner/repo/blob/main/README.md");
-      expect(result).toEqual({
-        owner: "owner",
-        repo: "repo",
-      });
+    it("should reject blob paths instead of silently importing the root", () => {
+      expect(() =>
+        parseGitHubUrl("https://github.com/owner/repo/blob/main/README.md")
+      ).toThrowError("Only repository root URLs are supported");
     });
 
-    it("should extract only owner and repo from commits or issues subpaths", () => {
-      const result = parseGitHubUrl("https://github.com/owner/repo/issues/123");
-      expect(result).toEqual({
-        owner: "owner",
-        repo: "repo",
-      });
+    it("should reject commits, issues, and other trailing subpaths", () => {
+      expect(() =>
+        parseGitHubUrl("https://github.com/owner/repo/issues/123")
+      ).toThrowError("Only repository root URLs are supported");
+      expect(() =>
+        parseGitHubUrl("https://github.com/owner/repo/commits/main")
+      ).toThrowError("Only repository root URLs are supported");
     });
   });
 
@@ -325,6 +322,31 @@ describe("POST /api/github/import route handler", () => {
     expect(data).toEqual({ error: "Invalid GitHub URL" });
 
     // Verify no side effects occurred
+    expect(convex.mutation).not.toHaveBeenCalled();
+    expect(inngest.send).not.toHaveBeenCalled();
+  });
+
+  it("should return 400 with a useful message for branch URLs with trailing path segments", async () => {
+    const { auth } = await import("@clerk/nextjs/server");
+    const { convex } = await import("@/lib/convex-client");
+    const { inngest } = await import("@/inngest/client");
+
+    vi.mocked(auth).mockResolvedValue({ userId: "user_123" } as unknown as Awaited<ReturnType<typeof auth>>);
+
+    const request = new Request("http://localhost:3000/api/github/import", {
+      method: "POST",
+      body: JSON.stringify({
+        url: "https://github.com/owner/repo/tree/main/src",
+      }),
+      headers: { "Content-Type": "application/json" },
+    });
+
+    const response = await POST(request);
+    expect(response.status).toBe(400);
+    const data = await response.json();
+    expect(data.error).toContain("Only repository root URLs are supported");
+
+    // Verify no project was created
     expect(convex.mutation).not.toHaveBeenCalled();
     expect(inngest.send).not.toHaveBeenCalled();
   });
