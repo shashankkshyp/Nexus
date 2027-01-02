@@ -42,9 +42,12 @@ export async function POST(request: Request) {
     const parsed = parseGitHubUrl(url);
     owner = parsed.owner;
     repo = parsed.repo;
-  } catch {
+  } catch (error) {
     return NextResponse.json(
-      { error: "Invalid GitHub URL" },
+      {
+        error:
+          error instanceof Error ? error.message : "Invalid GitHub URL",
+      },
       { status: 400 }
     );
   }

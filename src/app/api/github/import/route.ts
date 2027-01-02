@@ -55,6 +55,14 @@ export function parseGitHubUrl(rawUrl: string) {
     throw new Error("Invalid GitHub URL");
   }
 
+  // Only repository-root URLs are supported. Reject branch/file/directory
+  // links instead of silently importing the repository root.
+  if (segments.length > 2) {
+    throw new Error(
+      "Only repository root URLs are supported. Remove the trailing path and paste the repository URL instead."
+    );
+  }
+
   const rawOwner = segments[0];
   const rawRepo = segments[1];
 
@@ -112,9 +120,12 @@ export async function POST(request: Request) {
     const parsed = parseGitHubUrl(url);
     owner = parsed.owner;
     repo = parsed.repo;
-  } catch {
+  } catch (error) {
     return NextResponse.json(
-      { error: "Invalid GitHub URL" },
+      {
+        error:
+          error instanceof Error ? error.message : "Invalid GitHub URL",
+      },
       { status: 400 }
     );
   }
