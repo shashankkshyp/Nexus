@@ -682,6 +682,78 @@ describe("ExportPopover - Issue #85: Persisted export failure details in retry U
     });
   });
 
+  describe("Issue #307: Repository Name Length Feedback", () => {
+    it("caps the repository-name input at 100 characters and shows the current count near the field", () => {
+      render(<ExportPopover projectId={PROJECT_ID} />);
+      openPopover();
+
+      const input = screen.getByLabelText(
+        "Repository Name"
+      ) as HTMLInputElement;
+      expect(input.maxLength).toBe(100);
+      expect(screen.getByText("15/100 characters")).toBeDefined();
+      expect(input.getAttribute("aria-describedby")).toBe("repoName-length");
+    });
+
+    it("updates the count while typing and allows exactly 100 characters", () => {
+      render(<ExportPopover projectId={PROJECT_ID} />);
+      openPopover();
+
+      const input = screen.getByLabelText(
+        "Repository Name"
+      ) as HTMLInputElement;
+      fireEvent.change(input, { target: { value: "a".repeat(100) } });
+
+      expect(input.value).toHaveLength(100);
+      expect(screen.getByText("100/100 characters")).toBeDefined();
+      expect(screen.queryByText("Repository name is too long")).toBeNull();
+      expect(input.getAttribute("aria-invalid")).toBe("false");
+    });
+
+    it("submits a repository name with exactly 100 characters", async () => {
+      render(<ExportPopover projectId={PROJECT_ID} />);
+      openPopover();
+
+      const input = screen.getByLabelText(
+        "Repository Name"
+      ) as HTMLInputElement;
+      fireEvent.change(input, { target: { value: "b".repeat(100) } });
+      fireEvent.click(
+        screen.getByRole("button", { name: "Create Repository" })
+      );
+
+      await waitFor(() =>
+        expect(toast.success).toHaveBeenCalledWith("Export started...")
+      );
+      expect(mockPost).toHaveBeenCalledTimes(1);
+    });
+
+    it("announces and blocks submission for a 101-character repository name synced from a long project name", async () => {
+      currentProjectMock = {
+        _id: PROJECT_ID,
+        name: "a".repeat(101),
+      };
+
+      render(<ExportPopover projectId={PROJECT_ID} />);
+      openPopover();
+
+      const input = screen.getByLabelText(
+        "Repository Name"
+      ) as HTMLInputElement;
+      expect(input.value).toHaveLength(101);
+      expect(screen.getByText("101/100 characters")).toBeDefined();
+      expect(screen.getByText("Repository name is too long")).toBeDefined();
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Create Repository" })
+      );
+
+      await waitFor(() => expect(mockPost).not.toHaveBeenCalled());
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+  });
+
   describe("Issue #89: Synchronize Repository-Name Default After Project Loads", () => {
     it("A. synchronizes repository-name field when project loads asynchronously from undefined", () => {
       // 1. Initial render with undefined project data

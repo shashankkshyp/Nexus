@@ -22,7 +22,12 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { Input } from "@/components/ui/input";
-import { Field, FieldError, FieldLabel } from "@/components/ui/field";
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
+} from "@/components/ui/field";
 import {
   Select,
   SelectContent,
@@ -47,11 +52,13 @@ import { useProject } from "../hooks/use-projects";
 import { Id } from "../../../../convex/_generated/dataModel";
 import Link from "next/link";
 
+const REPO_NAME_MAX_LENGTH = 100;
+
 const formSchema = z.object({
   repoName: z
     .string()
     .min(1, "Repository name is required")
-    .max(100, "Repository name is too long")
+    .max(REPO_NAME_MAX_LENGTH, "Repository name is too long")
     .regex(
       /^[a-zA-Z0-9._-]+$/,
       "Only alphanumeric characters, hyphens, underscores, and dots are allowed"
@@ -458,8 +465,11 @@ export const ExportPopover = ({ projectId }: ExportPopoverProps) => {
           </div>
           <form.Field name="repoName">
             {(field) => {
+              const repoNameLength = field.state.value.length;
+              const isOverLimit = repoNameLength > REPO_NAME_MAX_LENGTH;
               const isInvalid =
-                field.state.meta.isTouched && !field.state.meta.isValid;
+                isOverLimit ||
+                (field.state.meta.isTouched && !field.state.meta.isValid);
 
               return (
                 <Field data-invalid={isInvalid}>
@@ -475,10 +485,34 @@ export const ExportPopover = ({ projectId }: ExportPopoverProps) => {
                       isRepoNameManuallyEditedRef.current = true;
                       field.handleChange(e.target.value);
                     }}
+                    maxLength={REPO_NAME_MAX_LENGTH}
                     aria-invalid={isInvalid}
+                    aria-describedby={`${field.name}-length`}
                     placeholder="my-project"
                   />
-                  {isInvalid && <FieldError errors={field.state.meta.errors} />}
+                  <FieldDescription
+                    id={`${field.name}-length`}
+                    className={
+                      isOverLimit
+                        ? "text-destructive"
+                        : repoNameLength === REPO_NAME_MAX_LENGTH
+                          ? "text-foreground"
+                          : undefined
+                    }
+                  >
+                    {repoNameLength}/{REPO_NAME_MAX_LENGTH} characters
+                  </FieldDescription>
+                  {isInvalid && (
+                    <FieldError
+                      errors={
+                        field.state.meta.errors.length > 0
+                          ? field.state.meta.errors
+                          : isOverLimit
+                            ? [{ message: "Repository name is too long" }]
+                            : field.state.meta.errors
+                      }
+                    />
+                  )}
                 </Field>
               );
             }}
