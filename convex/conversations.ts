@@ -76,6 +76,9 @@ export const getByProject = query({
   },
 });
 
+const SEARCH_TITLE_LIMIT = 50;
+const SEARCH_MESSAGE_LIMIT = 100;
+
 export const getByProjectPaginated = query({
   args: {
     projectId: v.id("projects"),
@@ -98,12 +101,59 @@ export const getByProjectPaginated = query({
     const trimmedSearch = args.search?.trim();
 
     if (trimmedSearch) {
-      return await ctx.db
-        .query("conversations")
-        .withSearchIndex("search_by_title", (q) =>
-          q.search("title", trimmedSearch).eq("projectId", args.projectId),
-        )
-        .paginate(args.paginationOpts);
+      const [titleMatches, messageMatches] = await Promise.all([
+        ctx.db
+          .query("conversations")
+          .withSearchIndex("search_by_title", (q) =>
+            q.search("title", trimmedSearch).eq("projectId", args.projectId),
+          )
+          .take(SEARCH_TITLE_LIMIT),
+        ctx.db
+          .query("messages")
+          .withSearchIndex("search_by_content", (q) =>
+            q.search("content", trimmedSearch).eq("projectId", args.projectId),
+          )
+          .take(SEARCH_MESSAGE_LIMIT),
+      ]);
+
+      const merged = [...titleMatches];
+      const seenIds = new Set(titleMatches.map((c) => c._id));
+      const candidateContentIds = new Set<typeof messageMatches[number]["conversationId"]>();
+
+      for (const message of messageMatches) {
+        if (!seenIds.has(message.conversationId)) {
+          candidateContentIds.add(message.conversationId);
+        }
+      }
+
+      const contentConversations = await Promise.all(
+        [...candidateContentIds].map((id) => ctx.db.get("conversations", id)),
+      );
+
+      for (const conversation of contentConversations) {
+        if (
+          conversation &&
+          conversation.projectId === args.projectId &&
+          !seenIds.has(conversation._id)
+        ) {
+          seenIds.add(conversation._id);
+          merged.push(conversation);
+        }
+      }
+
+      const offset = args.paginationOpts.cursor
+        ? Number.parseInt(args.paginationOpts.cursor, 10)
+        : 0;
+      const safeOffset = Number.isFinite(offset) && offset > 0 ? offset : 0;
+      const end = safeOffset + args.paginationOpts.numItems;
+      const page = merged.slice(safeOffset, end);
+      const isDone = end >= merged.length;
+
+      return {
+        page,
+        isDone,
+        continueCursor: isDone ? "" : String(end),
+      };
     }
 
     return await ctx.db
