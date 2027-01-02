@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 
+import { MAX_CONVERSATION_TITLE_LENGTH } from "./conversations";
 import { releaseStorage } from "./storage";
 import { mutation, query } from "./_generated/server";
 import { getFileNameError } from "./fileNames";
@@ -1447,6 +1448,16 @@ export const createProjectWithConversation = mutation({
   handler: async (ctx, args) => {
     validateInternalKey(args.internalKey);
 
+    const trimmedTitle = args.conversationTitle.trim();
+    if (!trimmedTitle) {
+      throw new Error("Conversation title cannot be empty");
+    }
+    if (trimmedTitle.length > MAX_CONVERSATION_TITLE_LENGTH) {
+      throw new Error(
+        `Conversation title can have at most ${MAX_CONVERSATION_TITLE_LENGTH} characters`,
+      );
+    }
+
     const now = Date.now();
 
     const projectId = await ctx.db.insert("projects", {
@@ -1457,7 +1468,7 @@ export const createProjectWithConversation = mutation({
 
     const conversationId = await ctx.db.insert("conversations", {
       projectId,
-      title: args.conversationTitle,
+      title: trimmedTitle,
       updatedAt: now,
     });
 

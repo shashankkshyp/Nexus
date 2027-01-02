@@ -4,6 +4,30 @@ import { mutation, query } from "./_generated/server";
 
 import { verifyAuth } from "./auth";
 
+/**
+ * Maximum length of a trimmed conversation title. Enforced by the create
+ * and rename mutations below. Keep in sync with
+ * MAX_CONVERSATION_TITLE_LENGTH in
+ * src/features/conversations/components/past-conversations-dialog.tsx,
+ * which mirrors the same limit in the rename UI. Titles already stored
+ * above this limit stay readable; they are only rejected when a create or
+ * rename tries to save them again.
+ */
+export const MAX_CONVERSATION_TITLE_LENGTH = 100;
+
+const validateConversationTitle = (title: string): string => {
+  const trimmedTitle = title.trim();
+  if (!trimmedTitle) {
+    throw new Error("Conversation title cannot be empty");
+  }
+  if (trimmedTitle.length > MAX_CONVERSATION_TITLE_LENGTH) {
+    throw new Error(
+      `Conversation title can have at most ${MAX_CONVERSATION_TITLE_LENGTH} characters`,
+    );
+  }
+  return trimmedTitle;
+};
+
 export const create = mutation({
   args: {
     projectId: v.id("projects"),
@@ -11,6 +35,7 @@ export const create = mutation({
   },
   handler: async (ctx, args) => {
     const identity = await verifyAuth(ctx);
+    const title = validateConversationTitle(args.title);
 
     const project = await ctx.db.get("projects", args.projectId);
 
@@ -21,7 +46,7 @@ export const create = mutation({
 
     const conversationId = await ctx.db.insert("conversations", {
       projectId: args.projectId,
-      title: args.title,
+      title,
       updatedAt: Date.now(),
     });
 
@@ -179,10 +204,7 @@ export const rename = mutation({
   handler: async (ctx, args) => {
     const identity = await verifyAuth(ctx);
 
-    const trimmedTitle = args.title.trim();
-    if (!trimmedTitle) {
-      throw new Error("Conversation title cannot be empty");
-    }
+    const trimmedTitle = validateConversationTitle(args.title);
 
     const conversation = await ctx.db.get("conversations", args.conversationId);
     if (!conversation) {
