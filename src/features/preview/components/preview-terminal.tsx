@@ -8,6 +8,7 @@ import "@xterm/xterm/css/xterm.css";
 
 interface PreviewTerminalProps {
   projectId?: string;
+  projectName?: string;
   output?: string;
   onData?: (data: string) => void;
   onResize?: (dimensions: { cols: number; rows: number }) => void;
@@ -17,12 +18,20 @@ interface PreviewTerminalProps {
 
 export const PreviewTerminal = ({
   projectId,
+  projectName,
   output = "",
   onData,
   onResize,
   onClearRef,
   disabled = false,
 }: PreviewTerminalProps) => {
+  const trimmedName = projectName?.trim();
+  const terminalLabel = trimmedName
+    ? `Terminal for ${trimmedName}`
+    : projectId
+      ? `Terminal for project ${projectId}`
+      : "Terminal";
+  const terminalLabelRef = useRef(terminalLabel);
   const containerRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
@@ -37,6 +46,16 @@ export const PreviewTerminal = ({
     onDataRef.current = onData;
     onResizeRef.current = onResize;
   }, [onData, onResize]);
+
+  useEffect(() => {
+    terminalLabelRef.current = terminalLabel;
+    const textarea = containerRef.current?.querySelector<HTMLTextAreaElement>(
+      ".xterm-helper-textarea",
+    );
+    if (textarea) {
+      textarea.setAttribute("aria-label", `${terminalLabel} input`);
+    }
+  }, [terminalLabel]);
 
   // Connect clear callback to parent ref if provided
   useEffect(() => {
@@ -63,6 +82,7 @@ export const PreviewTerminal = ({
       cursorBlink: true,
       cursorStyle: "bar",
       disableStdin: disabled,
+      screenReaderMode: true,
       fontSize: 12,
       fontFamily: "Menlo, Monaco, 'Courier New', monospace",
       theme: {
@@ -76,6 +96,18 @@ export const PreviewTerminal = ({
     const fitAddon = new FitAddon();
     terminal.loadAddon(fitAddon);
     terminal.open(containerRef.current);
+
+    const textarea = containerRef.current.querySelector<HTMLTextAreaElement>(
+      ".xterm-helper-textarea",
+    );
+    if (textarea) {
+      textarea.setAttribute("aria-label", `${terminalLabelRef.current} input`);
+      if (disabled) {
+        textarea.setAttribute("aria-disabled", "true");
+      } else {
+        textarea.removeAttribute("aria-disabled");
+      }
+    }
 
     terminalRef.current = terminal;
     fitAddonRef.current = fitAddon;
@@ -170,9 +202,11 @@ export const PreviewTerminal = ({
   return (
     <div
       ref={containerRef}
-      className="flex-1 min-h-0 p-3 [&_.xterm]:h-full! [&_.xterm-viewport]:h-full! [&_.xterm-screen]:h-full! bg-sidebar focus:outline-none"
+      role="region"
+      aria-label={terminalLabel}
+      className="flex-1 min-h-0 p-3 [&_.xterm]:h-full! [&_.xterm-viewport]:h-full! [&_.xterm-screen]:h-full! bg-sidebar focus:outline-none focus-within:ring-2 focus-within:ring-ring focus-within:ring-inset"
       onClick={() => {
-        terminalRef.current?.focus();
+        if (!disabled) terminalRef.current?.focus();
       }}
     />
   );

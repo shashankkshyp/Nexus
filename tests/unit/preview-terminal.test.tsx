@@ -10,7 +10,7 @@ let mockWriteFn = vi.fn();
 let mockDisposeFn = vi.fn();
 let mockFocusFn = vi.fn();
 const { mockFitFn } = vi.hoisted(() => ({ mockFitFn: vi.fn() }));
-let mockTerminalInstances: Array<{ cols: number; rows: number }> = [];
+let mockTerminalInstances: Array<{ cols: number; rows: number; options?: Record<string, unknown> }> = [];
 let mockResizeObserverCallback: (() => void) | null = null;
 const mockAnimationFrames = new Map<number, FrameRequestCallback>();
 let mockAnimationFrameId = 0;
@@ -33,10 +33,16 @@ const flushAnimationFrames = () => {
 
 vi.mock("@xterm/xterm", () => {
   class MockTerminal {
-    constructor() {
+    options: Record<string, unknown>;
+    constructor(options: Record<string, unknown> = {}) {
+      this.options = options;
       mockTerminalInstances.push(this);
     }
-    open = vi.fn();
+    open = vi.fn((container: HTMLElement) => {
+      const textarea = document.createElement("textarea");
+      textarea.className = "xterm-helper-textarea";
+      container.appendChild(textarea);
+    });
     loadAddon = vi.fn();
     clear = mockClearFn;
     reset = mockResetFn;
@@ -735,6 +741,58 @@ describe("Issue #47 — Accessible Clear-Terminal Control", () => {
 
       expect(writeTextMock).toHaveBeenCalledWith("https://preview-2.nexus.dev");
       expect(mockToastSuccess).toHaveBeenCalledWith("Preview URL copied to clipboard");
+    });
+  });
+
+  describe("PreviewTerminal accessibility (Issue #249)", () => {
+    it("exposes a named region with project context, enables screenReaderMode, and labels xterm input without adding a duplicate focus stop", () => {
+      render(
+        <PreviewTerminal
+          projectId="proj_42"
+          projectName="My Workspace"
+          onData={vi.fn()}
+        />,
+      );
+
+      const region = screen.getByRole("region", { name: "Terminal for My Workspace" });
+      expect(region).toBeDefined();
+      expect(region.getAttribute("tabindex")).toBeNull();
+      expect(region.className).toContain("focus-within:ring-2");
+
+      const textarea = region.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea");
+      expect(textarea).not.toBeNull();
+      expect(textarea?.getAttribute("aria-label")).toBe("Terminal for My Workspace input");
+
+      expect(mockTerminalInstances.at(-1)?.options?.screenReaderMode).toBe(true);
+    });
+
+    it("falls back to projectId or generic label and updates xterm input label when projectName arrives", () => {
+      const { rerender } = render(<PreviewTerminal />);
+      expect(screen.getByRole("region", { name: "Terminal" })).toBeDefined();
+
+      rerender(<PreviewTerminal projectId="proj_9" />);
+      const region = screen.getByRole("region", { name: "Terminal for project proj_9" });
+      expect(
+        region.querySelector(".xterm-helper-textarea")?.getAttribute("aria-label"),
+      ).toBe("Terminal for project proj_9 input");
+
+      rerender(<PreviewTerminal projectId="proj_9" projectName="Nexus App" />);
+      expect(
+        screen.getByRole("region", { name: "Terminal for Nexus App" })
+          .querySelector(".xterm-helper-textarea")
+          ?.getAttribute("aria-label"),
+      ).toBe("Terminal for Nexus App input");
+    });
+
+    it("marks xterm input aria-disabled when disabled", () => {
+      render(<PreviewTerminal projectName="ReadOnly" disabled />);
+      const region = screen.getByRole("region", { name: "Terminal for ReadOnly" });
+      expect(
+        region.querySelector(".xterm-helper-textarea")?.getAttribute("aria-disabled"),
+      ).toBe("true");
+
+      fireEvent.click(region);
+      expect(mockFocusFn).not.toHaveBeenCalled();
     });
   });
 });
