@@ -42,6 +42,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 
+import { MAX_REPOSITORY_DESCRIPTION_LENGTH } from "../utils/github-export";
 import { useProject } from "../hooks/use-projects";
 
 import { Id } from "../../../../convex/_generated/dataModel";
@@ -57,7 +58,7 @@ const formSchema = z.object({
       "Only alphanumeric characters, hyphens, underscores, and dots are allowed"
     ),
   visibility: z.enum(["public", "private"]),
-  description: z.string().max(350, "Description is too long"),
+  description: z.string().max(MAX_REPOSITORY_DESCRIPTION_LENGTH, "Description is too long"),
 });
 
 interface ExportPopoverProps {
@@ -528,9 +529,14 @@ export const ExportPopover = ({ projectId }: ExportPopoverProps) => {
                     onBlur={field.handleBlur}
                     onChange={(e) => field.handleChange(e.target.value)}
                     aria-invalid={isInvalid}
+                    maxLength={MAX_REPOSITORY_DESCRIPTION_LENGTH}
+                    aria-describedby="repository-description-remaining"
                     placeholder="A short description of your project"
                     rows={2}
                   />
+                  <p id="repository-description-remaining" className="text-xs text-muted-foreground">
+                    {Math.max(0, MAX_REPOSITORY_DESCRIPTION_LENGTH - field.state.value.length)} characters remaining
+                  </p>
                   {isInvalid && <FieldError errors={field.state.meta.errors} />}
                 </Field>
               );
