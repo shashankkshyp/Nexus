@@ -12,6 +12,7 @@ import {
 import { DEFAULT_CONVERSATION_TITLE } from '../constants';
 import { createReadFilesTool } from './tools/read-files';
 import { createListFilesTool } from './tools/list-files';
+import { createSearchFilesTool } from './tools/search-files';
 import { createUpdateFileTool } from './tools/update-file';
 import { createCreateFilesTool } from './tools/create-files';
 import { createCreateFolderTool } from './tools/create-folder';
@@ -291,6 +292,7 @@ export const processMessage = inngest.createFunction(
       },
       tools: [
         createListFilesTool({ internalKey, projectId, context: toolContext }),
+        createSearchFilesTool({ internalKey, projectId, context: toolContext }),
         createReadFilesTool({ internalKey, context: toolContext }),
         createUpdateFileTool({ internalKey, context: toolContext }),
         createCreateFilesTool({ projectId, internalKey, context: toolContext }),
