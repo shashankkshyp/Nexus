@@ -937,3 +937,21 @@ describe("ExportPopover - Issue #85: Persisted export failure details in retry U
     });
   });
 });
+
+describe("Export request errors", () => {
+  it.each([
+    [400, JSON.stringify({ error: "No linked GitHub repository found for this project. Create a repository first." }), "No linked GitHub repository found for this project. Create a repository first."],
+    [403, JSON.stringify({ error: "Unauthorized" }), "Unauthorized"],
+    [422, JSON.stringify({ error: "Repository name is required" }), "Repository name is required"],
+    [400, "{invalid", "Unable to export repository"],
+    [403, JSON.stringify({ error: "internal stack trace" }), "Unable to export repository"],
+  ])("handles HTTP %s safely", async (status, body, expected) => {
+    currentProjectMock = { _id: PROJECT_ID, name: "my-test-project" };
+    vi.clearAllMocks();
+    mockPost.mockRejectedValueOnce(new (HTTPError as unknown as new (response: Response) => Error)(new Response(body, { status })));
+    render(<ExportPopover projectId={PROJECT_ID} />);
+    fireEvent.click(screen.getByRole("button", { name: "Export" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create Repository" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expected));
+  });
+});

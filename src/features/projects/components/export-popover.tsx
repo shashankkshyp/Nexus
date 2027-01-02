@@ -60,6 +60,29 @@ const formSchema = z.object({
   description: z.string().max(350, "Description is too long"),
 });
 
+// Only display messages whose wording is controlled by the export API.
+const exportMessages: Record<number, readonly string[]> = {
+  400: ["No linked GitHub repository found for this project. Create a repository first."],
+  403: ["Unauthorized"],
+  409: ["An export is already running for this project.", "An export is already running for this project. Wait for it to finish or cancel it first."],
+  422: ["Repository name is required", "Repository name is too long"],
+};
+
+async function getExportError(error: HTTPError): Promise<string | undefined> {
+  try {
+    const body: unknown = await error.response.json();
+    if (!body || typeof body !== "object" || !("error" in body)) return;
+    const message = body.error;
+    if (typeof message !== "string") return;
+    if (error.response.status === 400 && message === "GitHub not connected. Please reconnect your GitHub account.") {
+      return "GitHub not connected";
+    }
+    if (exportMessages[error.response.status]?.includes(message)) return message;
+  } catch {
+    // Non-JSON responses use the generic toast.
+  }
+}
+
 interface ExportPopoverProps {
   projectId: Id<"projects">;
 }
@@ -113,8 +136,8 @@ export const ExportPopover = ({ projectId }: ExportPopoverProps) => {
         toast.success("Export started...");
       } catch (error) {
         if (error instanceof HTTPError) {
-          const body = await error.response.json<{ error: string }>();
-          if (body?.error?.includes("GitHub not connected")) {
+          const message = await getExportError(error);
+          if (message === "GitHub not connected") {
             toast.error("GitHub account not connected", {
               action: {
                 label: "Connect",
@@ -124,8 +147,8 @@ export const ExportPopover = ({ projectId }: ExportPopoverProps) => {
             setOpen(false);
             return;
           }
-          if (error.response.status === 409 && body?.error) {
-            toast.error(body.error);
+          if (message) {
+            toast.error(message);
             return;
           }
         }
