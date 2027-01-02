@@ -177,7 +177,7 @@ describe("GitHub Import Preview & Confirmation Flow (Issue #128)", () => {
 
     await waitFor(() => {
       expect(mockPost).toHaveBeenCalledWith("/api/github/import", {
-        json: { url: repoUrl },
+        json: { url: repoUrl, importAttemptId: expect.any(String) },
       });
     });
 
@@ -225,6 +225,38 @@ describe("GitHub Import Preview & Confirmation Flow (Issue #128)", () => {
     await act(async () => {
       resolveImport?.({ success: true, projectId: "project_1", eventId: "e_1" });
     });
+  });
+
+  it("repeats the same attempt after an error and starts a new one after another preview", async () => {
+    const preview = { success: true, owner: "facebook", repo: "react", defaultBranch: "main" };
+    const importFails = () => ({ json: () => Promise.reject(new Error("network error")) });
+    mockPost.mockImplementation((path: string) =>
+      path === "/api/github/preview" ? settleKy(preview) : importFails(),
+    );
+
+    render(<ImportGithubDialog open={true} onOpenChange={onOpenChange} />);
+
+    const openPreview = async () => {
+      const input = screen.getByLabelText("Repository URL");
+      fireEvent.change(input, { target: { value: repoUrl } });
+      fireEvent.submit(input.closest("form")!);
+      await screen.findByRole("button", { name: "Confirm Import" });
+    };
+    const confirm = async () => {
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Confirm Import" }));
+      });
+      return mockPost.mock.lastCall![1].json.importAttemptId;
+    };
+
+    await openPreview();
+    const first = await confirm();
+    expect(first).toMatch(/^[0-9a-f-]{36}$/);
+    expect(await confirm()).toBe(first);
+
+    fireEvent.click(screen.getByRole("button", { name: /back/i }));
+    await openPreview();
+    expect(await confirm()).not.toBe(first);
   });
 
   it("handles preview rate limit error gracefully", async () => {

@@ -420,6 +420,7 @@ Nexus exposes several Next.js App Router API endpoints under `src/app/api/`. The
   | Field | Type | Required | Description |
   |---|---|---|---|
   | `url` | string | Yes | Valid GitHub repository URL |
+  | `importAttemptId` | string (UUID) | No | Identifies one import attempt. Repeating a request with the same value returns the same project instead of creating another. |
 - **Success Response:** `200 OK`
   ```json
   {
@@ -431,7 +432,7 @@ Nexus exposes several Next.js App Router API endpoints under `src/app/api/`. The
 - **Error Responses:**
   - `400 Bad Request`: Invalid GitHub URL or GitHub account not linked in Clerk.
   - `401 Unauthorized`: Unauthenticated session.
-  - `500 Internal Server Error`: Server configuration error (`NEXUS_CONVEX_INTERNAL_KEY` missing).
+  - `500 Internal Server Error`: Server configuration error (`NEXUS_CONVEX_INTERNAL_KEY` missing), or the import could not be dispatched. In that case the new project is removed again.
 - **Background Side Effects:**
   - Retrieves GitHub OAuth token from Clerk OAuth store.
   - Creates project in Convex via `api.system.createProject`.
@@ -615,6 +616,7 @@ The Convex database schema defines 7 document tables: `projects`, `files`, `conv
   - `ownerId` (`v.string()`): Clerk user ID (`identity.subject`) establishing project ownership.
   - `updatedAt` (`v.number()`): Timestamp of the most recent project modification.
   - `importStatus` (*optional* `v.union("importing", "completed", "failed")`): Current status of GitHub repository import.
+  - `importAttemptId` (*optional* `v.string()`): The import attempt that created the project, used to recognize a repeated request.
   - `exportStatus` (*optional* `v.union("exporting", "completed", "failed", "cancelled")`): Current status of GitHub repository export.
   - `exportRepoUrl` (*optional* `v.string()`): Target repository URL for exported project.
   - `importProgress` (*optional* `v.object(...)`): Detailed batch counters for repository import (`totalFiles`, `processedFiles`, `successfulFiles`, `failedFiles`, `skippedFiles`, `currentBatch`, `totalBatches`, `errorMessage`, `updatedAt`).
@@ -624,6 +626,7 @@ The Convex database schema defines 7 document tables: `projects`, `files`, `conv
 - **Ownership:** Explicitly owned by the user matching `ownerId`.
 - **Indexes:**
   - `by_owner` on `["ownerId"]`: Fast retrieval of all projects owned by a specific user.
+  - `by_owner_import_attempt` on `["ownerId", "importAttemptId"]`: Finds the project an import attempt already created.
 - **Lifecycle:** Created via client mutation `create` in `projects.ts` or system mutation `createProject` / `createProjectWithConversation` in `system.ts`. Updated on settings changes, rename, import/export steps, or file touches. Deleted via `deleteProject` in `projects.ts`.
 
 #### 2. `files`

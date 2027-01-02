@@ -4,11 +4,13 @@ import { auth, clerkClient } from "@clerk/nextjs/server";
 
 import { convex } from "@/lib/convex-client";
 import { inngest } from "@/inngest/client";
+import { sanitizeErrorForLog } from "@/features/projects/inngest/utils";
 
 import { api } from "../../../../../convex/_generated/api";
 
 const requestSchema = z.object({
   url: z.string().trim().min(1, "URL is required"),
+  importAttemptId: z.uuid().optional(),
 });
 
 const GITHUB_NAME_REGEX = /^[a-zA-Z0-9_.-]+$/;
@@ -104,7 +106,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const { url } = parseResult.data;
+  const { url, importAttemptId = crypto.randomUUID() } = parseResult.data;
 
   let owner: string;
   let repo: string;
@@ -146,17 +148,35 @@ export async function POST(request: Request) {
     internalKey,
     name: repo,
     ownerId: userId,
+    importAttemptId,
   });
 
-  const event = await inngest.send({
-    name: "github/import.repo",
-    data: {
-      owner,
-      repo,
-      projectId,
-      userId,
-    },
-  });
+  let event: Awaited<ReturnType<typeof inngest.send>>;
+  try {
+    event = await inngest.send({
+      // Inngest ignores another event with the same id for 24 hours, so a
+      // repeated request can't start the import again.
+      id: `github-import-${projectId}`,
+      name: "github/import.repo",
+      data: {
+        owner,
+        repo,
+        projectId,
+        userId,
+        importAttemptId,
+      },
+    });
+  } catch (error) {
+    console.error("Failed to dispatch GitHub import:", sanitizeErrorForLog(error));
+
+    // No worker will fill this project, so don't leave it in the list.
+    await convex.mutation(api.system.discardImport, { internalKey, projectId });
+
+    return NextResponse.json(
+      { error: "Unable to start the import. Please try again." },
+      { status: 500 }
+    );
+  }
 
   return NextResponse.json({ 
     success: true, 

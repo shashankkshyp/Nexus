@@ -13,6 +13,7 @@ export default defineSchema({
         v.literal("failed"),
       ),
     ),
+    importAttemptId: v.optional(v.string()),
     exportRunId: v.optional(v.string()),
     exportStatus: v.optional(
       v.union(
@@ -91,10 +92,13 @@ export default defineSchema({
         envVariables: v.optional(v.record(v.string(), v.string())),
       }),
     ),
-  }).index("by_owner", ["ownerId"]).searchIndex("search_by_name", {
-    searchField: "name",
-    filterFields: ["ownerId"],
-  }),
+  })
+    .index("by_owner", ["ownerId"])
+    .index("by_owner_import_attempt", ["ownerId", "importAttemptId"])
+    .searchIndex("search_by_name", {
+      searchField: "name",
+      filterFields: ["ownerId"],
+    }),
 
   files: defineTable({
     projectId: v.id("projects"),

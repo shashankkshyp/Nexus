@@ -52,6 +52,8 @@ export const ImportGithubDialog = ({
   const [previewData, setPreviewData] = useState<RepositoryPreviewData | null>(null);
   const [isImporting, setIsImporting] = useState(false);
   const isImportingRef = useRef(false);
+  // Stays the same when "Confirm Import" is pressed again after an error
+  const importAttemptIdRef = useRef("");
 
   const form = useForm({
     defaultValues: {
@@ -74,6 +76,7 @@ export const ImportGithubDialog = ({
         setRequestError(null);
         setRequiresGithubConnection(false);
         setPreviewData(preview);
+        importAttemptIdRef.current = crypto.randomUUID();
       } catch (error) {
         if (error instanceof HTTPError) {
           try {
@@ -118,7 +121,7 @@ export const ImportGithubDialog = ({
     try {
       const { projectId } = await ky
         .post("/api/github/import", {
-          json: { url },
+          json: { url, importAttemptId: importAttemptIdRef.current },
         })
         .json<{
           success: boolean;
