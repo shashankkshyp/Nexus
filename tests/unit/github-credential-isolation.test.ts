@@ -72,6 +72,7 @@ vi.mock("octokit", () => ({
           })),
         },
         repos: {
+          get: vi.fn(async () => ({ data: { default_branch: "main" } })),
           createForAuthenticatedUser: vi.fn(async () => ({
             data: {
               default_branch: "main",

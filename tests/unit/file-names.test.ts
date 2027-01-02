@@ -34,6 +34,9 @@ vi.mock("octokit", () => ({
         getTree: async () => ({ data: { tree: github.tree } }),
         getBlob: github.getBlob,
       },
+      repos: {
+        get: async () => ({ data: { default_branch: "main" } }),
+      },
     };
   },
 }));

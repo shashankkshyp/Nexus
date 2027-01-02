@@ -3,7 +3,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import { useRef, useState } from "react";
-import { CloudCheckIcon, HistoryIcon, LoaderIcon, SettingsIcon } from "lucide-react";
+import { AlertCircleIcon, CloudCheckIcon, HistoryIcon, LoaderIcon, SettingsIcon } from "lucide-react";
 import { UserButton } from "@clerk/nextjs";
 import { Poppins } from "next/font/google";
 import { toast } from "sonner";
@@ -170,6 +170,17 @@ export const Navbar = ({
             </BreadcrumbItem>
           </BreadcrumbList>
         </Breadcrumb>
+        {project?.importStatus === "failed" && (
+          <Tooltip>
+            <TooltipTrigger className="flex items-center gap-1.5 text-xs text-destructive">
+              <AlertCircleIcon className="size-4" />
+              Import failed
+            </TooltipTrigger>
+            <TooltipContent className="max-w-72">
+              {project.importProgress?.errorMessage || "Something went wrong. Please try again."}
+            </TooltipContent>
+          </Tooltip>
+        )}
         {project?.importStatus === "importing" ? (
           <Tooltip>
             <TooltipTrigger asChild>

@@ -11,6 +11,7 @@ import { Id } from "../../../../convex/_generated/dataModel";
 import { getFileNameError } from "../../../../convex/fileNames";
 import { assertProjectOwnership, resolveUserGithubToken } from "./github-auth";
 import {
+  isRateLimitOrTransientError,
   mapWithConcurrency,
   sanitizeErrorForLog,
   withExponentialBackoff,
@@ -36,6 +37,21 @@ const getPathError = (path: string) => {
   }
 
   return null;
+};
+
+// Gives a lookup that can't succeed on retry a message the user can act on.
+// Rate limits and network errors are returned unchanged so they are retried.
+// The original error isn't attached: Octokit errors carry the request headers.
+const toLookupError = (
+  error: unknown,
+  messages: Partial<Record<number, string>>,
+) => {
+  const status = (error as { status?: number } | null)?.status;
+  const message = status === undefined ? undefined : messages[status];
+
+  if (!message || isRateLimitOrTransientError(error).isTransient) return error;
+
+  return new NonRetriableError(message);
 };
 
 export const importGithubRepo = inngest.createFunction(
@@ -96,6 +112,26 @@ export const importGithubRepo = inngest.createFunction(
     const githubToken = await resolveUserGithubToken(userId);
     const octokit = new Octokit({ auth: githubToken });
 
+    // The same field the preview reads, so both use the same branch. Looked up
+    // before the cleanup, so a failed lookup leaves the project as it was.
+    const defaultBranch = await step.run("resolve-default-branch", async () => {
+      try {
+        const { data } = await withExponentialBackoff(() =>
+          octokit.rest.repos.get({ owner, repo }),
+        );
+
+        return data.default_branch;
+      } catch (error) {
+        const noAccess = `Repository ${owner}/${repo} was not found on GitHub, or your account cannot access it.`;
+
+        throw toLookupError(error, {
+          401: "GitHub authentication failed. Please reconnect your GitHub account and try again.",
+          403: noAccess,
+          404: noAccess,
+        });
+      }
+    });
+
     // Cleanup any existing files in the project
     await step.run("cleanup-project", async () => {
       await convex.mutation(api.system.cleanup, {
@@ -105,28 +141,23 @@ export const importGithubRepo = inngest.createFunction(
     });
 
     const tree = await step.run("fetch-repo-tree", async () => {
-      return await withExponentialBackoff(async () => {
-        try {
-          const { data } = await octokit.rest.git.getTree({
+      try {
+        const { data } = await withExponentialBackoff(() =>
+          octokit.rest.git.getTree({
             owner,
             repo,
-            tree_sha: "main",
+            tree_sha: defaultBranch,
             recursive: "1",
-          });
+          }),
+        );
 
-          return data;
-        } catch {
-          // Fallback to master branch
-          const { data } = await octokit.rest.git.getTree({
-            owner,
-            repo,
-            tree_sha: "master",
-            recursive: "1",
-          });
+        return data;
+      } catch (error) {
+        const noCommits = `Default branch '${defaultBranch}' was not found on ${owner}/${repo}. Ensure the repository has an initial commit on '${defaultBranch}'.`;
 
-          return data;
-        }
-      });
+        // GitHub answers 409 for a repository without any commits
+        throw toLookupError(error, { 404: noCommits, 409: noCommits });
+      }
     });
 
     // Sort folders by depth so parents are created before children
