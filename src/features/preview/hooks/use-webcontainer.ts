@@ -34,7 +34,14 @@ const getWebContainer = async (projectId: string): Promise<WebContainer> => {
     teardownWebContainer();
   }
 
-  if (!bootPromise) bootPromise = WebContainer.boot({ coep: "credentialless" });
+  if (!bootPromise) {
+    bootPromise = WebContainer.boot({ coep: "credentialless" }).catch(
+      (error: unknown) => {
+        bootPromise = null;
+        throw error;
+      },
+    );
+  }
 
   webcontainerInstance = await bootPromise;
   activeContainerProjectId = projectId;
@@ -209,6 +216,13 @@ export const useWebContainer = ({
 
     hasStartedRef.current = true;
     let isMounted = true;
+    let unsubscribeServerReady: (() => void) | null = null;
+    const cleanupServerReady = () => {
+      if (unsubscribeServerReady) {
+        unsubscribeServerReady();
+        unsubscribeServerReady = null;
+      }
+    };
 
     const start = async () => {
       try {
@@ -244,7 +258,7 @@ export const useWebContainer = ({
         // Initialize snapshot of mounted files and directories to prevent redundant re-syncs
         previousSnapshotRef.current = snapshot;
 
-        const unsubscribeServerReady = container.on("server-ready", (_port, url) => {
+        unsubscribeServerReady = container.on("server-ready", (_port, url) => {
           if (!isMounted) return;
           setPreviewUrl(url);
           setStatus("running");
@@ -268,13 +282,14 @@ export const useWebContainer = ({
           envVariables: settings?.envVariables,
         });
         const cachedEntry = getDependencyCacheEntry(projectId);
-        const canReuseCache =
+        
+          const canReuseCache =
           isReusingProjectContainer &&
           cachedEntry?.fingerprint === dependencyFingerprint &&
           (await hasUsableNodeModules(container));
 
         if (!isMounted) {
-          unsubscribeServerReady();
+          cleanupServerReady();
           return;
         }
 
@@ -295,7 +310,7 @@ export const useWebContainer = ({
           });
           if (!isMounted) {
             installProcess.kill();
-            unsubscribeServerReady();
+            cleanupServerReady();
             return;
           }
           installProcessRef.current = installProcess;
@@ -311,7 +326,7 @@ export const useWebContainer = ({
           const installExitCode = await installProcess.exit;
           installProcessRef.current = null;
           if (!isMounted) {
-            unsubscribeServerReady();
+            cleanupServerReady();
             return;
           }
 
@@ -325,6 +340,8 @@ export const useWebContainer = ({
             fingerprint: dependencyFingerprint,
           });
         }
+
+
 
         // 2. Start development server process
         const devCmd = settings?.devCommand?.trim() || "npm run dev";
@@ -346,7 +363,7 @@ export const useWebContainer = ({
         });
         if (!isMounted) {
           devProcess.kill();
-          unsubscribeServerReady();
+          cleanupServerReady();
           return;
         }
         devProcessRef.current = devProcess;
@@ -409,6 +426,7 @@ export const useWebContainer = ({
 
     return () => {
       isMounted = false;
+      cleanupServerReady();
       if (shellInputWriterRef.current) {
         shellInputWriterRef.current.releaseLock();
         shellInputWriterRef.current = null;
@@ -445,13 +463,20 @@ export const useWebContainer = ({
     if (!container || !files || status !== "running") return;
 
     let isEffectActive = true;
+    const syncProjectId = projectId;
     const currentSyncSeq = ++syncSequenceRef.current;
     activeSyncCountRef.current += 1;
     setIsSyncing(true);
 
     syncQueueRef.current = syncQueueRef.current
       .then(async () => {
-        if (!isEffectActive || containerRef.current !== container) return;
+        if (
+          !isEffectActive ||
+          currentProjectIdRef.current !== syncProjectId ||
+          containerRef.current !== container
+        ) {
+          return;
+        }
 
         const currentSnapshot = extractFileTreeSnapshot(files);
         const prevSnapshot = previousSnapshotRef.current;
@@ -539,8 +564,15 @@ export const useWebContainer = ({
         }
       })
       .finally(() => {
+        if (
+          !isEffectActive ||
+          currentProjectIdRef.current !== syncProjectId ||
+          containerRef.current !== container
+        ) {
+          return;
+        }
         activeSyncCountRef.current = Math.max(0, activeSyncCountRef.current - 1);
-        if (isEffectActive && activeSyncCountRef.current === 0) {
+        if (activeSyncCountRef.current === 0) {
           setIsSyncing(false);
         }
       });
@@ -548,7 +580,7 @@ export const useWebContainer = ({
     return () => {
       isEffectActive = false;
     };
-  }, [files, status, resyncTrigger]);
+  }, [files, status, resyncTrigger, projectId]);
 
   // Reset when disabled
   useEffect(() => {
